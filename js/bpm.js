@@ -238,7 +238,7 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
 
     // 2. Consultar /getInstanceList por processInstanceId para obtener su CUSTOMID y fecha exacta
     try {
-        const url = new URL(currentEnvironment().host + "/rad/PD_CFG_Administracion.api:reportes_API/getInstanceList");
+        const url = new URL(currentEnvironment().host + "/rad/endpoints:api/getInstanceList");
         url.searchParams.append("processInstanceId", instanceId);
         const data = await fetchJson(url.toString(), { auth: true });
 
