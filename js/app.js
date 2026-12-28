@@ -168,12 +168,15 @@ function parseVirginiaTimestampToMs(value) {
         const [, day, month, year, hour, minute, second, ms = "0"] = match;
         const milli = Number(ms.padEnd(3, "0").slice(0, 3));
 
-        // Construimos la fecha con offset fijo de Centro de México (-06:00) para conservar exactamente la hora (ej. 18:49:21)
-        const isoMexico = `${year}-${month}-${day}T${hour}:${minute}:${second}.${String(milli).padStart(3, "0")}-06:00`;
-        return Date.parse(isoMexico);
+        // 'Z' indica que la hora que viene del servidor es UTC;
+        // al pasar por MEXICO_TIME_FORMATTER (America/Mexico_City) restará las 6 horas.
+        const isoUtc = `${year}-${month}-${day}T${hour}:${minute}:${second}.${String(milli).padStart(3, "0")}Z`;
+        return Date.parse(isoUtc);
     }
 
-    const parsed = Date.parse(str);
+    // Si viene en otro formato ISO sin zona horaria, se asume UTC agregando 'Z'
+    const normalized = str.includes("T") && !/[Z+-]\d{0,2}:?\d{0,2}$/.test(str) ? `${str}Z` : str;
+    const parsed = Date.parse(normalized);
     return Number.isNaN(parsed) ? 0 : parsed;
 }
 
@@ -319,7 +322,7 @@ function normalizeBusinessItem(item) {
         stepId: String(raw.step || raw.stepId || raw.stepID || "").trim(),
         buildingBlock: raw.buildingBlock || "(sin bloque)",
         sessionId: raw.sessionDialogIdentification || raw.sessionDialogueIdentification,
-        apiTimestamp: parseTimestampToMs(rawTs), // <--- NUEVO: timestamp propio si existe
+        apiTimestamp: parseVirginiaTimestampToMs(rawTs), // <--- NUEVO: timestamp propio si existe
         receivedAt: Date.now(),                  // respaldo: hora de llegada al navegador
     };
 }
@@ -563,6 +566,7 @@ function addRecords(items) {
     if (!Array.isArray(items) || items.length === 0) return 0;
 
     const newEntries = [];
+    const isInitialLoad = state.records.size === 0;
     const isIncremental = state.records.size > 0 && items.length <= 50;
 
     items.forEach((item, index) => {
@@ -609,7 +613,8 @@ function addRecords(items) {
     if (newEntries.length === 0) return 0;
 
     // Pone los más nuevos al inicio del Map
-    state.records = new Map([...newEntries.reverse(), ...state.records]);
+    const orderedEntries = isInitialLoad ? newEntries : newEntries.reverse();
+    state.records = new Map([...orderedEntries, ...state.records]);
 
     // Mantiene el límite de memoria eliminando los más antiguos al final
     const limit = state.historyDate ? CONFIG.maxHistoricalRecords : CONFIG.maxRecords;
@@ -1192,8 +1197,11 @@ function getVisibleTransactions() {
 
     return TableEngine.process("transactionsHeader", filtered, {
         operation: (r) => apiName(r),
-        // Ordena por secuencia de llegada del streamLogger (más nuevo = mayor arrivalSeq = fila #1 en desc)
-        receivedAt_sort: (r) => r.arrivalSeq || 0
+        // Usa el timestamp real (en ms); si aún no está resuelto o empatan, desempata por arrivalSeq
+        receivedAt_sort: (r) => {
+            const ts = getRecordEffectiveTimestamp(r);
+            return ts > 0 ? ts : (r.arrivalSeq || 0);
+        }
     });
 }
 
