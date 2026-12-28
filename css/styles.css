@@ -1933,3 +1933,47 @@ tr.row-new:hover {
 .btn-webhook-cta:active {
     transform: translateY(0);
 }
+
+
+.drawer-card-actions {
+    display: flex;
+    justify-content: center; /* Centra el botón horizontalmente */
+    align-items: center;
+    margin-bottom: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border-color, #e4e9f2);
+}
+
+.btn-webhook-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 20px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #4F6BED 0%, #7C3AED 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(79, 107, 237, 0.28);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.btn-webhook-cta svg {
+    flex-shrink: 0;
+    stroke: currentColor;
+}
+
+.btn-webhook-cta:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(79, 107, 237, 0.38);
+    filter: brightness(1.06);
+}
+
+.btn-webhook-cta:active {
+    transform: translateY(0);
+}
