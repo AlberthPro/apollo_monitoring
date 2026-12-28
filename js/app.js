@@ -33,10 +33,11 @@ const CONFIG = {
 
     // Qué APIs envían el header Authorization (true) y cuáles no (false).
     // Las llaves coinciden con los nombres de endpoints.
-    auth: { business: false, responses: false, webhook: false, taskData: true, findSteps: true },
+    auth: { business: false, responses: false, webhook: false, taskData: true, findSteps: true, request: true },
     endpoints: {
         business: "/business?operation=convert",
         responses: "/searchResponses?sessionDialogueIdentification=",
+        request: "/searchRequest?uuid=",
         webhook: "/webHookMessage?sessionDialogueIdentification=",   // GET, sin autenticación
         taskData: "/getTaskData",   // GET ?taskId=
         findSteps: "/findStepProcesess",   // GET ?instanceID=
@@ -1293,14 +1294,21 @@ function findCorrelatedResponse(record, responses) {
 }
 
 /** Tarjeta única con los datos de ambos APIs ya combinados. */
-function buildCorrelatedCard(record, response) {
+function buildCorrelatedCard(record, response, requestBody = null) {
     const apiName = (response && response.apiName) || record.type;
+
+    const requestSection = requestBody ? `
+        <h3 style="margin:18px 0 0">Request</h3>
+        ${formatInteractiveJsonPre(requestBody, "JSON Request")}`
+        : `<p class="error-text" style="margin-top:14px">
+               No se encontró request en searchRequest para uuid = ${escapeHtml(record.id)}.
+           </p>`;
 
     const responseSection = response ? `
         <h3 style="margin:18px 0 0">Respuesta
             <span class="pill ${statusClass(response.status)}">${response.status}</span>
         </h3>
-        ${formatInteractiveJsonPre(response.body)}`
+        ${formatInteractiveJsonPre(response.body, "JSON Response")}`
         : `<p class="error-text" style="margin-top:14px">
                No hay respuesta en searchResponses con uuid = ${escapeHtml(record.id)}.
            </p>`;
@@ -1326,6 +1334,7 @@ function buildCorrelatedCard(record, response) {
                 <dt>processInstanceId</dt><dd>${escapeHtml(record.processInstanceId)}</dd>
                 <dt>id / uuid</dt><dd>${escapeHtml(record.id)}</dd>
             </dl>
+            ${requestSection}
             ${responseSection}
             <button class="btn mt" data-webhook-session="${escapeHtml(record.sessionId)}">Ver mensajes webhook</button>
         </div>`;
@@ -1333,7 +1342,7 @@ function buildCorrelatedCard(record, response) {
 
 
 /** Convierte un texto JSON en líneas HTML coloreadas y con bloques colapsables dentro de <pre>. */
-function formatInteractiveJsonPre(rawBody) {
+function formatInteractiveJsonPre(rawBody, label = "JSON Response") {
     let parsed;
     try {
         parsed = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody;
@@ -1376,10 +1385,10 @@ function formatInteractiveJsonPre(rawBody) {
 
     const cleanJson = JSON.stringify(parsed, null, 2);
 
-    return `
+   return `
         <div class="json-console-wrap" data-raw-json="${escapeHtml(cleanJson)}">
             <div class="json-console-bar">
-                <span>JSON Response</span>
+                <span>${escapeHtml(label)}</span>
                 <div class="json-console-btns">
                     <button type="button" data-j-cmd="copy">Copy <span class="material-symbols-outlined copyJson">content_copy</span></button>
                     <button type="button" data-j-cmd="expand">Expandir</button>
@@ -1391,7 +1400,6 @@ function formatInteractiveJsonPre(rawBody) {
 }
 
 async function openDetail(recordId) {
-    // Busca primero en memoria general y si no está, en los resultados de Búsqueda
     const record = state.records.get(recordId)
         || state.searchResults.find((r) => r.id === recordId);
     if (!record) return;
@@ -1401,20 +1409,31 @@ async function openDetail(recordId) {
     drawer.innerHTML = `
         <button class="btn" id="btnCloseDrawer">Cerrar</button>
         <h3 style="margin:16px 0">Detalle de la llamada</h3>
-        <div id="drawerResponses">${Loader.spinner("Buscando respuestas...")}</div>`;
+        <div id="drawerResponses">${Loader.spinner("Buscando request y respuestas...")}</div>`;
 
     drawer.classList.add("open");
     $("#btnCloseDrawer").onclick = closeDetail;
 
-    try {
-        const responses = await loadResponses(record.sessionId, true);
-        const response = findCorrelatedResponse(record, responses) || record.correlatedResponse || null;
-        $("#drawerResponses").innerHTML = buildCorrelatedCard(record, response);
-    } catch (error) {
-        $("#drawerResponses").innerHTML = buildCorrelatedCard(record, record.correlatedResponse || null)
-            + `<p class="error-text">No se pudo consultar searchResponses: ${escapeHtml(error.message)}</p>`;
+    const [responsesRes, requestRes] = await Promise.allSettled([
+        loadResponses(record.sessionId, true),
+        loadRequestPayload(record.id)
+    ]);
+
+    const responses = responsesRes.status === "fulfilled" ? responsesRes.value : [];
+    const response = findCorrelatedResponse(record, responses) || record.correlatedResponse || null;
+    const requestBody = requestRes.status === "fulfilled" ? requestRes.value : null;
+
+    let extraErrors = "";
+    if (responsesRes.status === "rejected") {
+        extraErrors += `<p class="error-text">No se pudo consultar searchResponses: ${escapeHtml(responsesRes.reason?.message || responsesRes.reason)}</p>`;
     }
+    if (requestRes.status === "rejected") {
+        extraErrors += `<p class="error-text">No se pudo consultar searchRequest: ${escapeHtml(requestRes.reason?.message || requestRes.reason)}</p>`;
+    }
+
+    $("#drawerResponses").innerHTML = buildCorrelatedCard(record, response, requestBody) + extraErrors;
 }
+
 function closeDetail() {
     $("#drawer").classList.remove("open");
 }
@@ -2826,6 +2845,35 @@ document.addEventListener("click", (event) => {
         }
     });
 });
+
+
+function buildRequestUrl(uuid) {
+    const url = state.baseUrl + CONFIG.endpoints.request + encodeURIComponent(uuid);
+    return CONFIG.sendFromDateToResponses ? withFromDate(url) : url;
+}
+
+/** Consulta el payload del request usando el uuid del registro. */
+async function loadRequestPayload(uuid) {
+    if (!uuid) return null;
+    if (state.demoMode) {
+        return JSON.stringify({ uuid, note: "Demo request payload" }, null, 2);
+    }
+
+    const data = await fetchJson(buildRequestUrl(uuid), { auth: CONFIG.auth.request });
+    // Soporta que el API devuelva un objeto directo, o dentro de resultDocuments / Items / results / request
+    const doc = data?.resultDocuments?.[0] || data?.Items?.[0] || data?.results?.[0] || data;
+    const raw = doc?.request ?? doc?.payload ?? doc;
+
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === "string") {
+        try {
+            return JSON.stringify(JSON.parse(raw), null, 2);
+        } catch {
+            return raw;
+        }
+    }
+    return JSON.stringify(raw, null, 2);
+}
 
 
 /** Utilidad transversal para animaciones de carga */
