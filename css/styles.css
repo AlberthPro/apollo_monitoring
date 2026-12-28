@@ -1898,3 +1898,38 @@ tr.row-new {
 tr.row-new:hover {
     background-color: #f4f6fb;
 }
+
+
+.drawer-card-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-color, #e4e9f2);
+}
+
+.btn-webhook-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #4F6BED 0%, #7C3AED 100%);
+    color: #ffffff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(79, 107, 237, 0.25);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.btn-webhook-cta:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(79, 107, 237, 0.35);
+    filter: brightness(1.05);
+}
+
+.btn-webhook-cta:active {
+    transform: translateY(0);
+}

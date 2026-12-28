@@ -1293,6 +1293,12 @@ function findCorrelatedResponse(record, responses) {
     return responses.find((response) => response.uuid && response.uuid === record.id) || null;
 }
 
+const WEBHOOK_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/>
+    <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/>
+    <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
+</svg>`;
+
 /** Tarjeta única con los datos de ambos APIs ya combinados. */
 function buildCorrelatedCard(record, response, requestBody = null) {
     const apiName = (response && response.apiName) || record.type;
@@ -1313,8 +1319,17 @@ function buildCorrelatedCard(record, response, requestBody = null) {
                No hay respuesta en searchResponses con uuid = ${escapeHtml(record.id)}.
            </p>`;
 
+    const webhookBtn = record.sessionId ? `
+        <button type="button" class="btn-webhook-cta" data-webhook-session="${escapeHtml(record.sessionId)}" title="Ver mensajes webhook de esta sesión">
+            ${WEBHOOK_ICON}
+            <span>Ver mensajes webhook</span>
+        </button>` : "";
+
     return `
         <div class="card result-card">
+            <div class="drawer-card-actions">
+                ${webhookBtn}
+            </div>
             <dl class="details">
                 <dt>Inicio (startTime)</dt><dd>${escapeHtml(response ? response.startTime : "—")}</dd>
                 <dt>apiName</dt><dd>${escapeHtml(apiName)}</dd>
@@ -1336,7 +1351,6 @@ function buildCorrelatedCard(record, response, requestBody = null) {
             </dl>
             ${requestSection}
             ${responseSection}
-            <button class="btn mt" data-webhook-session="${escapeHtml(record.sessionId)}">Ver mensajes webhook</button>
         </div>`;
 }
 
