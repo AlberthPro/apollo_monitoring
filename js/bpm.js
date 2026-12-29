@@ -29,7 +29,7 @@
  */
 const BPM_RESUBMIT_CONFIG = {
     basePath: "/rad/BC_SRV_Transversales.api.provider:bpm/v1/resubmitTask",
-    method: "POST",
+    method: "PATCH",
     // true  -> envía { resubmitTask: { stepName, stepId, processInstanceId, taskData } }
     // false -> envía { stepName, stepId, processInstanceId, taskData } directo en la raíz
     wrapRootWithOperationName: true,
