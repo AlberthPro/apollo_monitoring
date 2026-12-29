@@ -613,11 +613,67 @@ function initHistoricModule() {
         onChange: () => renderHistoricTable(),
     });
 
-    // Eventos de búsqueda
-    $("#btnHistSearch").addEventListener("click", searchHistoricApi);
-    $("#histApiName").addEventListener("focus", refreshHistoricApiSuggestions);
-    $("#histApiName").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") searchHistoricApi();
+    // Eventos de búsqueda y autocompletado fluido
+    const apiInput = $("#histApiName");
+    const dropdown = $("#histApiDropdown");
+
+    $("#btnHistSearch").addEventListener("click", () => {
+        closeHistoricDropdown();
+        searchHistoricApi();
+    });
+
+    apiInput.addEventListener("focus", scheduleHistoricDropdown);
+    apiInput.addEventListener("input", scheduleHistoricDropdown);
+
+    apiInput.addEventListener("keydown", (e) => {
+        const isOpen = dropdown && !dropdown.hidden;
+        const count = histAutocomplete.visibleItems.length;
+
+        if (isOpen && count > 0) {
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                histAutocomplete.activeIndex = (histAutocomplete.activeIndex + 1) % count;
+                updateActiveDropdownItem();
+                return;
+            }
+            if (e.key === "ArrowUp") {
+                e.preventDefault();
+                histAutocomplete.activeIndex = (histAutocomplete.activeIndex - 1 + count) % count;
+                updateActiveDropdownItem();
+                return;
+            }
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeHistoricDropdown();
+                return;
+            }
+            if (e.key === "Enter" && histAutocomplete.activeIndex >= 0) {
+                e.preventDefault();
+                const chosen = histAutocomplete.visibleItems[histAutocomplete.activeIndex];
+                if (chosen) selectHistoricSuggestion(chosen.name);
+                return;
+            }
+        }
+
+        if (e.key === "Enter") {
+            closeHistoricDropdown();
+            searchHistoricApi();
+        }
+    });
+
+    // mousedown con preventDefault evita que el input pierda el foco antes de seleccionar
+    dropdown?.addEventListener("mousedown", (e) => {
+        const item = e.target.closest("[data-ac-value]");
+        if (!item) return;
+        e.preventDefault();
+        selectHistoricSuggestion(item.dataset.acValue);
+    });
+
+    // Cerrar el menú de sugerencias al hacer clic fuera del contenedor
+    document.addEventListener("click", (e) => {
+        if (!e.target.closest("#histAutocompleteWrap")) {
+            closeHistoricDropdown();
+        }
     });
 
     // Eventos de filtrado local
