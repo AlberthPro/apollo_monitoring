@@ -1306,6 +1306,10 @@ const BPM_FLOW_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="non
     <path d="M9 6h6M12 9v6"/>
 </svg>`;
 
+const RUN_API_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <polygon points="6 3 20 12 6 21 6 3"/>
+</svg>`;
+
 /** Tarjeta única con los datos de ambos APIs ya combinados. */
 function buildCorrelatedCard(record, response, requestBody = null) {
     const apiName = (response && response.apiName) || record.type;
@@ -1329,7 +1333,7 @@ function buildCorrelatedCard(record, response, requestBody = null) {
     const webhookBtn = record.sessionId ? `
         <button type="button" class="btn-webhook-cta" data-webhook-session="${escapeHtml(record.sessionId)}" title="Ver mensajes webhook de esta sesión">
             ${WEBHOOK_ICON}
-            <span>Ver mensajes webhook</span>
+            <span>Webhooks</span>
         </button>` : "";
 
         // NUEVO: Botón directo a instancia BPM (se habilita si hay sessionId o processInstanceId)
@@ -1339,8 +1343,16 @@ function buildCorrelatedCard(record, response, requestBody = null) {
             data-direct-bpm-instance="${escapeHtml(record.processInstanceId || "")}"
             title="Cargar webhooks, respuestas y abrir diagrama BPM End-to-End">
             ${BPM_FLOW_ICON}
-            <span>Ver instancia BPM</span>
+            <span>DIAGRAMA BPM</span>
         </button>` : "";
+
+    window._lastDrawerApiContext = { record, response, requestBody };
+
+    const runApiBtn = `
+        <button type="button" class="btn-run-api-cta" data-open-run-api="true" title="Abrir cliente Run API (tipo Postman)">
+            ${RUN_API_ICON}
+            <span>API</span>
+        </button>`;
 
     return `
         <div class="card result-card">
@@ -1348,6 +1360,7 @@ function buildCorrelatedCard(record, response, requestBody = null) {
             <div class="drawer-card-actions">
                 ${webhookBtn}
                 ${bpmDirectBtn}
+                ${runApiBtn}
             </div>` : ""}
             <dl class="details">
                 <dt>Inicio (startTime)</dt><dd>${escapeHtml(response ? response.startTime : "—")}</dd>
@@ -2917,6 +2930,12 @@ function bindEvents() {
                 directBpmBtn.dataset.directBpmSession,
                 directBpmBtn.dataset.directBpmInstance
             );
+            return;
+        }
+        // 6. NUEVO: Botón "Run API" (modal tipo Postman)
+        const runApiTrigger = event.target.closest("[data-open-run-api]");
+        if (runApiTrigger && window._lastDrawerApiContext) {
+            RunApiModal.open(window._lastDrawerApiContext);
             return;
         }
     });
