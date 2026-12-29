@@ -90,9 +90,15 @@ function refreshHistoricApiSuggestions() {
     const catalog = new Map(); // apiName -> buildingBlock
     const collect = (map) => {
         for (const r of map.values()) {
-            const clean = apiName(r);
-            if (clean && clean !== "(sin nombre)" && !catalog.has(clean)) {
-                catalog.set(clean, r.buildingBlock && r.buildingBlock !== "(sin bloque)" ? r.buildingBlock : "");
+            const clean = apiName(r).trim();
+            // Ignora vacíos, "(sin nombre)" y variables sin resolver como "%operation%"
+            if (!clean || clean === "(sin nombre)" || /^%.*%$/.test(clean)) continue;
+
+            if (!catalog.has(clean)) {
+                const block = (r.buildingBlock && r.buildingBlock !== "(sin bloque)" && !/^%.*%$/.test(r.buildingBlock))
+                    ? r.buildingBlock
+                    : "";
+                catalog.set(clean, block);
             }
         }
     };
@@ -128,6 +134,7 @@ function closeHistoricDropdown() {
     const menu = $("#histApiDropdown");
     if (!menu) return;
     menu.hidden = true;
+    menu.style.display = "none";
     histAutocomplete.activeIndex = -1;
 }
 
@@ -153,7 +160,10 @@ function renderHistoricDropdown(rawQuery) {
         return;
     }
 
-    // Prioriza las operaciones que empiezan con el texto y luego las que lo contienen
+    // Sin texto escrito -> máximo 10 sugerencias iniciales.
+    // Escribiendo -> sugiere hasta 15 coincidencias filtradas.
+    const maxItems = q ? 15 : 10;
+
     const starts = [];
     const contains = [];
 
@@ -161,7 +171,7 @@ function renderHistoricDropdown(rawQuery) {
         const item = all[i];
         if (!q) {
             starts.push(item);
-            if (starts.length >= 25) break;
+            if (starts.length >= maxItems) break;
         } else if (item.lower.startsWith(q)) {
             starts.push(item);
         } else if (item.lower.includes(q)) {
@@ -170,9 +180,8 @@ function renderHistoricDropdown(rawQuery) {
     }
 
     const totalMatches = q ? (starts.length + contains.length) : all.length;
-    const matches = [...starts, ...contains].slice(0, 25);
+    const matches = [...starts, ...contains].slice(0, maxItems);
 
-    // Si la única coincidencia ya es exactamente lo que está escrito, ocultamos el menú
     if (!matches.length || (matches.length === 1 && matches[0].lower === q)) {
         closeHistoricDropdown();
         return;
@@ -189,11 +198,15 @@ function renderHistoricDropdown(rawQuery) {
     `).join("");
 
     if (totalMatches > matches.length) {
-        html += `<div class="hist-ac-footer">Mostrando ${matches.length} de ${totalMatches} operaciones</div>`;
+        const hint = q
+            ? `Mostrando ${matches.length} de ${totalMatches} coincidencias`
+            : `Sugerencias iniciales (${matches.length} de ${totalMatches}) · escribe para filtrar`;
+        html += `<div class="hist-ac-footer">${hint}</div>`;
     }
 
     menu.innerHTML = html;
     menu.hidden = false;
+    menu.style.display = "block";
 }
 
 /** Programa el pintado en el siguiente frame disponible sin trabar el teclado */
