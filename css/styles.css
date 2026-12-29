@@ -2675,7 +2675,7 @@ tr.row-new:hover {
     align-items: center;
     position: relative;
     overflow: visible !important; /* Permite que el menú flote fuera del toolbar sin romperlo */
-    z-index: 40;
+    z-index: 20;
 }
 
 .historic-input-wrap {
