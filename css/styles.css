@@ -2064,3 +2064,402 @@ tr.row-new:hover {
     transform: translate(-50%, -50%);
     margin: 0;
 }
+
+
+/* ==========================================================
+   MÓDULO RUN API (Botón en Drawer + Modal tipo Postman)
+   ========================================================== */
+
+/* Botón Run API en el Drawer */
+.btn-run-api-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #F97316 0%, #EA580C 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(249, 115, 22, 0.28);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.btn-run-api-cta svg {
+    flex-shrink: 0;
+    stroke: currentColor;
+}
+
+.btn-run-api-cta:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(249, 115, 22, 0.38);
+    filter: brightness(1.06);
+}
+
+.btn-run-api-cta:active {
+    transform: translateY(0);
+}
+
+/* Modal estilo Postman centrado */
+#runApiDialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(1140px, 95vw);
+    height: min(88vh, 860px);
+    max-height: 92vh;
+    border: 1px solid var(--line, #2d3748);
+    border-radius: 16px;
+    padding: 0;
+    background: var(--card, #111827);
+    color: var(--ink, #f1f5f9);
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
+    z-index: 10000;
+    overflow: hidden;
+}
+
+#runApiDialog::backdrop {
+    background: rgba(15, 23, 42, 0.65);
+    backdrop-filter: blur(4px);
+}
+
+.ra-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.ra-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--line, #2d3748);
+    gap: 12px;
+}
+
+.ra-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.ra-badge-postman {
+    background: rgba(249, 115, 22, 0.16);
+    color: #FB923C;
+    border: 1px solid rgba(249, 115, 22, 0.35);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.4px;
+}
+
+.ra-url-bar {
+    display: flex;
+    gap: 8px;
+    padding: 12px 18px;
+    background: rgba(79, 107, 237, 0.04);
+    border-bottom: 1px solid var(--line, #2d3748);
+}
+
+.ra-method-select {
+    width: 112px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line, #334155);
+    background: var(--bg, #0f172a);
+    color: inherit;
+    font-weight: 700;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.ra-url-input {
+    flex: 1;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line, #334155);
+    background: var(--bg, #0f172a);
+    color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+}
+
+.ra-send-btn {
+    padding: 0 22px;
+    border: none;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #F97316 0%, #EA580C 100%);
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 13.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ra-send-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.ra-send-btn:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+
+/* Cuerpo dividido (Request arriba / Response abajo) */
+.ra-workspace {
+    flex: 1;
+    display: grid;
+    grid-template-rows: 1.15fr 0.85fr;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ra-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ra-pane + .ra-pane {
+    border-top: 2px solid var(--line, #2d3748);
+}
+
+/* Tabs estilo Postman */
+.ra-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--line, #2d3748);
+    background: rgba(148, 163, 184, 0.04);
+    overflow-x: auto;
+}
+
+.ra-tab-btn {
+    padding: 9px 14px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted, #94a3b8);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ra-tab-btn.active {
+    color: #FB923C;
+    border-bottom-color: #F97316;
+}
+
+.ra-tab-content {
+    flex: 1;
+    padding: 12px 18px;
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.ra-tab-panel {
+    display: none;
+    height: 100%;
+}
+
+.ra-tab-panel.active {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* Editores JSON */
+.ra-code-editor {
+    width: 100%;
+    flex: 1;
+    min-height: 180px;
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid #334155;
+    background: #0B1120;
+    color: #E2E8F0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: none;
+    tab-size: 2;
+}
+
+.ra-kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.ra-kv-table th,
+.ra-kv-table td {
+    border: 1px solid var(--line, #334155);
+    padding: 5px 8px;
+    text-align: left;
+}
+
+.ra-kv-table input[type="text"] {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    outline: none;
+}
+
+.ra-auth-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+}
+
+.ra-field label {
+    display: block;
+    font-size: 11px;
+    font-weight: 700;
+    opacity: 0.75;
+    margin-bottom: 4px;
+}
+
+.ra-field input {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line, #334155);
+    background: var(--bg, #0f172a);
+    color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+}
+
+/* Botón regenerar credenciales + animaciones */
+.btn-ra-refresh-token {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 14px;
+    border: none;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #4F6BED 0%, #7C3AED 100%);
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(79, 107, 237, 0.25);
+    transition: transform 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
+}
+
+.btn-ra-refresh-token:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.08);
+}
+
+.btn-ra-refresh-token:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}
+
+.btn-ra-refresh-token.is-loading svg {
+    animation: raSpin 0.8s linear infinite;
+}
+
+@keyframes raSpin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+}
+
+.ra-field input.is-updated {
+    animation: raFieldFlash 1.2s ease;
+}
+
+@keyframes raFieldFlash {
+    0%   { border-color: #22B07D; box-shadow: 0 0 0 3px rgba(34, 176, 125, 0.35); }
+    100% { border-color: var(--line, #334155); box-shadow: none; }
+}
+
+.ra-auth-status {
+    display: none;
+    font-size: 12.5px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-weight: 500;
+}
+
+.ra-auth-status.is-ok {
+    display: block;
+    background: rgba(34, 176, 125, 0.14);
+    color: #22B07D;
+    border: 1px solid rgba(34, 176, 125, 0.35);
+}
+
+.ra-auth-status.is-error {
+    display: block;
+    background: rgba(239, 91, 91, 0.14);
+    color: #EF5B5B;
+    border: 1px solid rgba(239, 91, 91, 0.35);
+}
+
+/* Barra y visor de respuesta */
+.ra-resp-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--line, #2d3748);
+    background: rgba(148, 163, 184, 0.04);
+    font-size: 12.5px;
+    gap: 12px;
+}
+
+.ra-resp-metrics {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.ra-resp-body {
+    flex: 1;
+    padding: 12px 18px;
+    overflow: auto;
+    background: #0B1120;
+    color: #E2E8F0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ra-toolbar-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.ra-mini-btn {
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line, #334155);
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ra-mini-btn:hover {
+    background: rgba(148, 163, 184, 0.12);
+}

@@ -10,7 +10,8 @@
 
 const RUN_API_CONFIG = {
     endpoint: "/rad/endpoints:api/runtimeAPI",
-    useAuth: true, // Envía Authorization Basic del ambiente activo (DEV / QA / PROD)
+    tokenEndpoint: "/rad/endpoints:api/getToken", // <-- NUEVO
+    useAuth: true,
 };
 
 const RunApiModal = (() => {
@@ -21,287 +22,6 @@ const RunApiModal = (() => {
        1. ESTILOS Y DOM DEL MODAL (se inyectan una sola vez)
        ---------------------------------------------------------- */
     function ensureModal() {
-        if (!document.getElementById("runApiStyles")) {
-            const style = document.createElement("style");
-            style.id = "runApiStyles";
-            style.textContent = `
-                /* Botón en el Drawer */
-                .btn-run-api-cta {
-                    display: inline-flex;
-                    align-items: center;
-                    justify-content: center;
-                    gap: 8px;
-                    padding: 10px 18px;
-                    border: none;
-                    border-radius: 10px;
-                    background: linear-gradient(135deg, #F97316 0%, #EA580C 100%);
-                    color: #ffffff;
-                    font-family: inherit;
-                    font-size: 0.9rem;
-                    font-weight: 600;
-                    line-height: 1;
-                    cursor: pointer;
-                    box-shadow: 0 4px 12px rgba(249, 115, 22, 0.28);
-                    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
-                }
-                .btn-run-api-cta svg { flex-shrink: 0; stroke: currentColor; }
-                .btn-run-api-cta:hover {
-                    transform: translateY(-1px);
-                    box-shadow: 0 6px 16px rgba(249, 115, 22, 0.38);
-                    filter: brightness(1.06);
-                }
-                .btn-run-api-cta:active { transform: translateY(0); }
-
-                /* Modal estilo Postman centrado */
-                #runApiDialog {
-                    position: fixed;
-                    inset: 0;
-                    margin: auto;
-                    width: min(1140px, 95vw);
-                    height: min(88vh, 860px);
-                    max-height: 92vh;
-                    border: 1px solid var(--line, #2d3748);
-                    border-radius: 16px;
-                    padding: 0;
-                    background: var(--card, #111827);
-                    color: var(--ink, #f1f5f9);
-                    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
-                    z-index: 10000;
-                    overflow: hidden;
-                }
-                #runApiDialog::backdrop {
-                    background: rgba(15, 23, 42, 0.65);
-                    backdrop-filter: blur(4px);
-                }
-                .ra-shell {
-                    display: flex;
-                    flex-direction: column;
-                    height: 100%;
-                }
-                .ra-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    padding: 12px 18px;
-                    border-bottom: 1px solid var(--line, #2d3748);
-                    gap: 12px;
-                }
-                .ra-title-group {
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                }
-                .ra-badge-postman {
-                    background: rgba(249, 115, 22, 0.16);
-                    color: #FB923C;
-                    border: 1px solid rgba(249, 115, 22, 0.35);
-                    font-size: 11px;
-                    font-weight: 700;
-                    padding: 3px 8px;
-                    border-radius: 999px;
-                    letter-spacing: 0.4px;
-                }
-                .ra-url-bar {
-                    display: flex;
-                    gap: 8px;
-                    padding: 12px 18px;
-                    background: rgba(79, 107, 237, 0.04);
-                    border-bottom: 1px solid var(--line, #2d3748);
-                }
-                .ra-method-select {
-                    width: 112px;
-                    padding: 9px 10px;
-                    border-radius: 8px;
-                    border: 1px solid var(--line, #334155);
-                    background: var(--bg, #0f172a);
-                    color: inherit;
-                    font-weight: 700;
-                    font-size: 13px;
-                    cursor: pointer;
-                }
-                .ra-url-input {
-                    flex: 1;
-                    padding: 9px 12px;
-                    border-radius: 8px;
-                    border: 1px solid var(--line, #334155);
-                    background: var(--bg, #0f172a);
-                    color: inherit;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                    font-size: 13px;
-                }
-                .ra-send-btn {
-                    padding: 0 22px;
-                    border: none;
-                    border-radius: 8px;
-                    background: linear-gradient(135deg, #F97316 0%, #EA580C 100%);
-                    color: #fff;
-                    font-weight: 700;
-                    font-size: 13.5px;
-                    cursor: pointer;
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                }
-                .ra-send-btn:disabled { opacity: 0.6; cursor: wait; }
-                .ra-send-btn:hover:not(:disabled) { filter: brightness(1.08); }
-
-                /* Cuerpo dividido (Request arriba / Response abajo) */
-                .ra-workspace {
-                    flex: 1;
-                    display: grid;
-                    grid-template-rows: 1.15fr 0.85fr;
-                    min-height: 0;
-                    overflow: hidden;
-                }
-                .ra-pane {
-                    display: flex;
-                    flex-direction: column;
-                    min-height: 0;
-                    overflow: hidden;
-                }
-                .ra-pane + .ra-pane {
-                    border-top: 2px solid var(--line, #2d3748);
-                }
-
-                /* Tabs estilo Postman */
-                .ra-tabs {
-                    display: flex;
-                    align-items: center;
-                    gap: 4px;
-                    padding: 0 18px;
-                    border-bottom: 1px solid var(--line, #2d3748);
-                    background: rgba(148, 163, 184, 0.04);
-                    overflow-x: auto;
-                }
-                .ra-tab-btn {
-                    padding: 9px 14px;
-                    border: none;
-                    border-bottom: 2px solid transparent;
-                    background: transparent;
-                    color: var(--muted, #94a3b8);
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    cursor: pointer;
-                    white-space: nowrap;
-                }
-                .ra-tab-btn.active {
-                    color: #FB923C;
-                    border-bottom-color: #F97316;
-                }
-                .ra-tab-content {
-                    flex: 1;
-                    padding: 12px 18px;
-                    overflow-y: auto;
-                    min-height: 0;
-                }
-                .ra-tab-panel { display: none; height: 100%; }
-                .ra-tab-panel.active { display: flex; flex-direction: column; gap: 10px; }
-
-                /* Editores JSON */
-                .ra-code-editor {
-                    width: 100%;
-                    flex: 1;
-                    min-height: 180px;
-                    padding: 12px;
-                    border-radius: 8px;
-                    border: 1px solid #334155;
-                    background: #0B1120;
-                    color: #E2E8F0;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                    font-size: 12.5px;
-                    line-height: 1.5;
-                    resize: none;
-                    tab-size: 2;
-                }
-                .ra-kv-table {
-                    width: 100%;
-                    border-collapse: collapse;
-                    font-size: 12.5px;
-                }
-                .ra-kv-table th, .ra-kv-table td {
-                    border: 1px solid var(--line, #334155);
-                    padding: 5px 8px;
-                    text-align: left;
-                }
-                .ra-kv-table input[type="text"] {
-                    width: 100%;
-                    border: none;
-                    background: transparent;
-                    color: inherit;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                    font-size: 12.5px;
-                    outline: none;
-                }
-                .ra-auth-grid {
-                    display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-                    gap: 10px;
-                }
-                .ra-field label {
-                    display: block;
-                    font-size: 11px;
-                    font-weight: 700;
-                    opacity: 0.75;
-                    margin-bottom: 4px;
-                }
-                .ra-field input {
-                    width: 100%;
-                    padding: 7px 10px;
-                    border-radius: 6px;
-                    border: 1px solid var(--line, #334155);
-                    background: var(--bg, #0f172a);
-                    color: inherit;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                    font-size: 12px;
-                }
-
-                /* Barra de respuesta */
-                .ra-resp-bar {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    padding: 8px 18px;
-                    border-bottom: 1px solid var(--line, #2d3748);
-                    background: rgba(148, 163, 184, 0.04);
-                    font-size: 12.5px;
-                    gap: 12px;
-                }
-                .ra-resp-metrics {
-                    display: flex;
-                    align-items: center;
-                    gap: 14px;
-                }
-                .ra-resp-body {
-                    flex: 1;
-                    padding: 12px 18px;
-                    overflow: auto;
-                    background: #0B1120;
-                    color: #E2E8F0;
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-                    font-size: 12.5px;
-                    margin: 0;
-                    white-space: pre-wrap;
-                    word-break: break-word;
-                }
-                .ra-toolbar-row {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    gap: 8px;
-                }
-                .ra-mini-btn {
-                    padding: 4px 10px;
-                    border-radius: 6px;
-                    border: 1px solid var(--line, #334155);
-                    background: transparent;
-                    color: inherit;
-                    font-size: 12px;
-                    cursor: pointer;
-                }
-                .ra-mini-btn:hover { background: rgba(148, 163, 184, 0.12); }
-            `;
-            document.head.appendChild(style);
-        }
 
         if (!document.getElementById("runApiDialog")) {
             const dialog = document.createElement("dialog");
@@ -378,27 +98,40 @@ const RunApiModal = (() => {
                                 </div>
 
                                 <!-- TAB 4: dt_authenticate -->
-                                <div class="ra-tab-panel" id="raPanel-auth">
-                                    <small class="muted-text">Campos de <code>dt_authenticate</code> (se sincronizan con el payload de trazabilidad y headers)</small>
-                                    <div class="ra-auth-grid">
-                                        <div class="ra-field">
-                                            <label for="raAuthToken">dt_authenticate / token</label>
-                                            <input type="text" id="raAuthToken" placeholder="Bearer eyJ...">
-                                        </div>
-                                        <div class="ra-field">
-                                            <label for="raAuthIdentity">dt_authenticate / identity_session_token</label>
-                                            <input type="text" id="raAuthIdentity" placeholder="eyJ...">
-                                        </div>
-                                        <div class="ra-field">
-                                            <label for="raAuthSessionId">dt_authenticate / sessionId</label>
-                                            <input type="text" id="raAuthSessionId">
-                                        </div>
-                                        <div class="ra-field">
-                                            <label for="raAuthConsumerReqId">dt_authenticate / consumerRequestId</label>
-                                            <input type="text" id="raAuthConsumerReqId">
-                                        </div>
-                                    </div>
-                                </div>
+                                <!-- TAB 4: dt_authenticate -->
+<div class="ra-tab-panel" id="raPanel-auth">
+    <div class="ra-toolbar-row">
+        <small class="muted-text">Campos de <code>dt_authenticate</code> (se sincronizan con el payload de trazabilidad y headers)</small>
+        <button type="button" id="btnRaRefreshToken" class="btn-ra-refresh-token" title="Consultar /getToken con el producto actual">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <polyline points="21 3 21 9 15 9"/>
+            </svg>
+            <span>Generar credenciales nuevas</span>
+        </button>
+    </div>
+
+    <div id="raAuthStatus" class="ra-auth-status"></div>
+
+    <div class="ra-auth-grid">
+        <div class="ra-field">
+            <label for="raAuthToken">dt_authenticate / token</label>
+            <input type="text" id="raAuthToken" placeholder="Bearer eyJ...">
+        </div>
+        <div class="ra-field">
+            <label for="raAuthIdentity">dt_authenticate / identity_session_token</label>
+            <input type="text" id="raAuthIdentity" placeholder="eyJ...">
+        </div>
+        <div class="ra-field">
+            <label for="raAuthSessionId">dt_authenticate / sessionId</label>
+            <input type="text" id="raAuthSessionId">
+        </div>
+        <div class="ra-field">
+            <label for="raAuthConsumerReqId">dt_authenticate / consumerRequestId</label>
+            <input type="text" id="raAuthConsumerReqId">
+        </div>
+    </div>
+</div>
 
                                 <!-- TAB 5: TRAZABILIDAD & CANÓNICO dt_* -->
                                 <div class="ra-tab-panel" id="raPanel-trace">
@@ -447,6 +180,7 @@ const RunApiModal = (() => {
     }
 
     function bindModalEvents(dialog) {
+        $("#btnRaRefreshToken").addEventListener("click", regenerateCredentials);
         $("#btnCloseRunApi").addEventListener("click", () => dialog.close());
         dialog.addEventListener("click", (e) => {
             if (e.target === dialog) dialog.close();
@@ -695,6 +429,11 @@ const RunApiModal = (() => {
        4. ABRIR MODAL Y PRECARGAR DATOS DEL DRAWER
        ---------------------------------------------------------- */
     async function open({ record, response = null, requestBody = null }) {
+        const authStatus = $("#raAuthStatus");
+        if (authStatus) {
+            authStatus.className = "ra-auth-status";
+            authStatus.textContent = "";
+        }
         if (!record) return;
         ensureModal();
 
@@ -772,6 +511,108 @@ const RunApiModal = (() => {
         }
 
         if (activeReqTab === "preview") refreshPreview();
+    }
+
+
+    /** Sincroniza o agrega un header en la tabla de la pestaña Headers */
+    function upsertHeaderRow(key, value) {
+        if (!value) return;
+        const rows = $$("#raHeadersBody tr");
+        const existing = rows.find(
+            (tr) => tr.querySelector(".ra-kv-key")?.value.trim().toLowerCase() === key.toLowerCase()
+        );
+        if (existing) {
+            existing.querySelector(".ra-kv-val").value = value;
+            const chk = existing.querySelector('input[type="checkbox"]');
+            if (chk) chk.checked = true;
+        } else {
+            addKvRow("#raHeadersBody", key, value, true);
+        }
+    }
+
+    /** Aplica animación de destello verde a un input actualizado */
+    function flashUpdatedInput(selector) {
+        const el = $(selector);
+        if (!el) return;
+        el.classList.remove("is-updated");
+        void el.offsetWidth; // Reinicia la animación CSS
+        el.classList.add("is-updated");
+    }
+
+    /** Consulta GET /rad/endpoints:api/getToken?product=<producto> y actualiza dt_authenticate */
+    async function regenerateCredentials() {
+        const btn = $("#btnRaRefreshToken");
+        const statusBox = $("#raAuthStatus");
+        const product = $("#raInfoProduct").value.trim() || currentCtx?.record?.product || "";
+
+        statusBox.className = "ra-auth-status";
+        statusBox.textContent = "";
+
+        if (!product || product === "—") {
+            statusBox.className = "ra-auth-status is-error";
+            statusBox.textContent = "No se encontró un valor de producto válido para solicitar el token.";
+            return;
+        }
+
+        const url = `${currentEnvironment().host}${RUN_API_CONFIG.tokenEndpoint}?product=${encodeURIComponent(product)}`;
+
+        btn.disabled = true;
+        btn.classList.add("is-loading");
+        const labelSpan = btn.querySelector("span");
+        const originalLabel = labelSpan.textContent;
+        labelSpan.textContent = "Generando…";
+        Loader.start();
+
+        try {
+            const headers = { Accept: "application/json" };
+            if (RUN_API_CONFIG.useAuth) {
+                headers.Authorization = buildAuthHeader();
+            }
+
+            const resp = await fetch(url, { method: "GET", headers });
+            const rawText = await resp.text();
+
+            let data = null;
+            try { data = JSON.parse(rawText); } catch { /* respuesta no JSON */ }
+
+            if (!resp.ok) {
+                throw new Error(`HTTP ${resp.status}${rawText ? `: ${rawText.slice(0, 180)}` : ""}`);
+            }
+
+            const creds = data?.credenciales || data;
+            const accessToken = creds?.access_token;
+            const newSessionId = creds?.sessionId;
+
+            if (!accessToken) {
+                throw new Error("El servicio respondió correctamente pero no devolvió credenciales.access_token.");
+            }
+
+            // Formatea con prefijo Bearer si no lo trae
+            const formattedToken = /^Bearer\s+/i.test(accessToken) ? accessToken : `Bearer ${accessToken}`;
+
+            $("#raAuthToken").value = formattedToken;
+            flashUpdatedInput("#raAuthToken");
+            upsertHeaderRow("Authorization", formattedToken);
+
+            if (newSessionId) {
+                $("#raAuthSessionId").value = newSessionId;
+                flashUpdatedInput("#raAuthSessionId");
+                upsertHeaderRow("sessionId", newSessionId);
+            }
+
+            if (activeReqTab === "preview") refreshPreview();
+
+            statusBox.className = "ra-auth-status is-ok";
+            statusBox.textContent = `Credenciales actualizadas correctamente para producto ${product}.`;
+        } catch (err) {
+            statusBox.className = "ra-auth-status is-error";
+            statusBox.textContent = `No se pudo obtener el token: ${err.message}`;
+        } finally {
+            Loader.stop();
+            btn.disabled = false;
+            btn.classList.remove("is-loading");
+            labelSpan.textContent = originalLabel;
+        }
     }
 
     /* ----------------------------------------------------------
