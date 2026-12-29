@@ -3,23 +3,38 @@
 /* ==========================================================
    MÓDULO webMethods: diagrama BPM de los pasos de un proceso
    Depende de app.js (state, getInstanceSteps, getWebhookMessages,
-   getTaskData, loadResponses, findCorrelatedResponse, etc.)
+   getTaskData, loadResponses, findCorrelatedResponse, buildAuthHeader,
+   currentEnvironment, Loader, etc.)
 
    ÍNDICE
-   1. CONFIGURACIÓN DEL DIAGRAMA
+   1. CONFIGURACIÓN DEL DIAGRAMA Y RESUBMIT
    2. CLASIFICACIÓN DE PASOS Y CORRELACIÓN
    3. BÚSQUEDA (padre, hijos, pasos, webhook)
    4. DISEÑO (posición de cada objeto)
-   5. DIBUJO SVG
+   5. DIBUJO SVG (incluye botón Reenviar en hover)
    6. RESUMEN Y RENDER
    7. PANEL DE DETALLE DEL PASO
+   7B. RESUBMIT STEP (reconstrucción de TaskData canónico + modal editor)
    8. EVENTOS Y ZOOM
    ========================================================== */
 
 
 /* ==========================================================
-   1. CONFIGURACIÓN DEL DIAGRAMA
+   1. CONFIGURACIÓN DEL DIAGRAMA Y RESUBMIT
    ========================================================== */
+
+/**
+ * Configuración del servicio Resubmit en webMethods.
+ * Usa el host y credenciales Basic Auth del ambiente activo (DEV / QA / PROD).
+ */
+const BPM_RESUBMIT_CONFIG = {
+    basePath: "/rad/BC_SRV_Transversales.api.provider:bpm/v1/resubmitTask",
+    method: "POST",
+    // true  -> envía { resubmitTask: { stepName, stepId, processInstanceId, taskData } }
+    // false -> envía { stepName, stepId, processInstanceId, taskData } directo en la raíz
+    wrapRootWithOperationName: true,
+    rootWrapperKey: "resubmitTask",
+};
 
 /** Prefijo del STEPLABEL -> tipo de objeto BPM. */
 const BPM_TYPES = {
@@ -44,7 +59,7 @@ const BPM_STATE_TEXT = {
     done: "Concluido",
     waiting: "En espera",
     error: "Con error",
-    recovered: "Con error de API (Continuó)", // <--- NUEVO
+    recovered: "Con error de API (Continuó)",
     simulated: "Simulado (Saltado)"
 };
 
@@ -59,6 +74,7 @@ const bpm = {
     processes: [],       // [{ role, instanceId, name, steps, nodes }]
     notes: [],
     scale: 1,            // Nivel de zoom actual
+    resubmitOriginalJson: "", // Respaldo para botón "Restaurar original"
 };
 
 
@@ -81,17 +97,15 @@ function bpmClassify(step) {
     let prefix = "";
     let title = label;
 
-    // Captura el prefijo, el separador (. o _) y el resto del nombre
     const match = label.match(/^([A-Z]{2,4})([._])(.*)/i);
     if (match) {
         const foundPrefix = match[1].toUpperCase();
         const separator = match[2];
 
-        // Regla estricta: Si empieza con SP, DEBE llevar guion bajo para ser subproceso.
-        // Si lleva punto (ej. SP.Perfilamiento), lo tratamos como una tarea normal.
+        // Si empieza con SP, DEBE llevar guion bajo para ser subproceso.
         if (foundPrefix === "SP" && separator === ".") {
-            prefix = "";   // Al dejarlo vacío, cae en el default { kind: "task" }
-            title = label; // Conserva el nombre completo "SP.Perfilamiento"
+            prefix = "";
+            title = label;
         } else {
             prefix = foundPrefix;
             title = match[3].trim();
@@ -101,10 +115,9 @@ function bpmClassify(step) {
     const info = BPM_TYPES[prefix] || { kind: "task", name: "Tarea" };
     return { prefix, kind: info.kind, typeName: info.name, title: title || step.stepId };
 }
+
 /**
  * Llamadas de negocio (API business) que probablemente ejecutó una tarea de servicio.
- * Se buscan por processInstanceId y se comparan por nombre con operation/buildingBlock/api.
- * matched = coincidencia por nombre; all = todas las candidatas de la instancia.
  */
 function bpmFindCalls(title, process) {
     const records = [...state.records.values()];
@@ -120,19 +133,15 @@ function bpmFindCalls(title, process) {
     return { matched, all: candidates };
 }
 
-/** 
- * NUEVO: Correlación exacta por processInstanceId Y stepId 
- */
+/** Correlación exacta por processInstanceId Y stepId */
 function bpmFindCallsForStep(stepId, process) {
     const records = [...state.records.values()];
-    // Buscamos las llamadas exactas que tienen la misma instancia de proceso y el mismo ID de paso
     const matched = records.filter((r) =>
         r.processInstanceId === process.instanceId &&
         r.stepId === stepId
     );
     return { matched, all: records.filter((r) => r.processInstanceId === process.instanceId) };
 }
-
 
 /** Regla explícita: ignorar el estado de pasos que inicien con INT. (ej. INT.Correlación) */
 function bpmShouldIgnoreState(step) {
@@ -152,7 +161,6 @@ function bpmBuildNodes(process) {
         const stepClass = stepStatusClass(step); // "bad" | "ok" | "warn" | "info"
         const stepFailed = stepClass === "bad";
 
-        // Separamos los 400 Bad Request de otros errores (ej. 500)
         const has400Error = calls.matched.some((call) => call.status === 400);
         const apiErrors = calls.matched.filter((call) => call.status >= 400);
 
@@ -165,15 +173,12 @@ function bpmBuildNodes(process) {
 
         let nodeState = "done";
         if (ignoreState) {
-            // Ignoramos el estado real del paso (ej. INT.Correlación en espera)
             nodeState = "done";
-        }else if (step.simulation) {
+        } else if (step.simulation) {
             nodeState = "simulated";
         } else if (has400Error || (stepFailed && !hasSubsequentSteps)) {
-            // Si hubo un HTTP 400 (Bad Request) O el paso falló y se detuvo -> ERROR / ROTO
             nodeState = "error";
         } else if (errors.length > 0) {
-            // Otros errores (ej. 500) donde el proceso sí logró continuar
             nodeState = (stepConcluded || hasSubsequentSteps) ? "recovered" : "error";
         } else if (stepClass === "warn") {
             nodeState = "waiting";
@@ -196,7 +201,6 @@ function bpmMessagesFor(node, process) {
    3. BÚSQUEDA
    ========================================================== */
 
-
 /** Devuelve la fecha de hoy en formato YYYYMMDD (hora local) */
 function bpmGetTodayApiDate() {
     const now = new Date();
@@ -207,10 +211,8 @@ function bpmGetTodayApiDate() {
 /** Extrae YYYYMMDD de un texto como "2026-11-22 18:49:22.325 UTC" o "22/11/2026..." */
 function bpmExtractApiDate(dateText) {
     const str = String(dateText || "").trim();
-    // Formato YYYY-MM-DD
     const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (isoMatch) return `${isoMatch[1]}${isoMatch[2]}${isoMatch[3]}`;
-    // Formato DD/MM/YYYY
     const latamMatch = str.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
     if (latamMatch) return `${latamMatch[3]}${latamMatch[2]}${latamMatch[1]}`;
     return "";
@@ -222,7 +224,6 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
     let resolvedApiDate = bpmExtractApiDate(hintDateStr);
     const todayApiDate = bpmGetTodayApiDate();
 
-    // 1. Buscar en memoria actual (solo si no nos pasaron una fecha histórica distinta a la activa)
     if (!resolvedApiDate || resolvedApiDate === todayApiDate || resolvedApiDate === state.historyDate) {
         for (const record of state.records.values()) {
             if (record.processInstanceId === instanceId && record.sessionId) {
@@ -236,7 +237,6 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
         }
     }
 
-    // 2. Consultar /getInstanceList por processInstanceId para obtener su CUSTOMID y fecha exacta
     try {
         const url = new URL(currentEnvironment().host + "/rad/endpoints:api/getInstanceList");
         url.searchParams.append("processInstanceId", instanceId);
@@ -263,16 +263,13 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
         console.warn("No se pudo resolver la sesión desde getInstanceList:", e);
     }
 
-    // Determinar si debemos enviar fromDate (cuando la fecha de la instancia es anterior a hoy)
     const isPastDate = resolvedApiDate && resolvedApiDate < todayApiDate;
     const effectiveFromDate = isPastDate ? resolvedApiDate : (state.historyDate || "");
 
-    // 3. Descargar el log /business de ese día (con fromDate si es anterior a hoy) y buscar la sesión
     let noLogsFound = false;
     if (!resolvedSessionId) {
         const loadedItemsCount = await bpmEnsureBusinessRecords("", effectiveFromDate);
 
-        // 3a. Coincidencia directa por processInstanceId
         for (const record of state.records.values()) {
             if (record.processInstanceId === instanceId && record.sessionId) {
                 resolvedSessionId = record.sessionId;
@@ -280,7 +277,6 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
             }
         }
 
-        // 3b. Si es un proceso PADRE (End-to-End), buscamos en las sesiones del día en /webHookMessage
         if (!resolvedSessionId && !state.demoMode) {
             const candidateSessions = [...new Set([...state.records.values()].map((r) => r.sessionId).filter(Boolean))].reverse();
 
@@ -314,6 +310,7 @@ async function bpmFindSession(instanceId, hintDateStr = "") {
 
     return { sessionId: resolvedSessionId, dateStr: effectiveFromDate, noLogsFound };
 }
+
 /**
  * Arma la lista de procesos a dibujar:
  *   customProcessInstanceId -> proceso PADRE (end-to-end)
@@ -325,13 +322,11 @@ function bpmBuildProcessList(query, messages) {
     if (isSessionId(query)) parentId = messages.find((m) => m.customProcessInstanceId)?.customProcessInstanceId || "";
     else if (target) parentId = target.customProcessInstanceId;
 
-    const children = new Map();   // instanceId -> nombre del proceso
+    const children = new Map();
     for (const m of messages) {
         if (!m.processInstanceId) continue;
 
         if (!parentId || m.customProcessInstanceId === parentId) {
-            // CORRECCIÓN: Solo guardamos el nombre si viene con texto. 
-            // Si viene vacío, conservamos el que ya habíamos guardado antes (o ponemos el genérico).
             if (m.processName) {
                 children.set(m.processInstanceId, m.processName);
             } else if (!children.has(m.processInstanceId)) {
@@ -349,7 +344,6 @@ function bpmBuildProcessList(query, messages) {
     return list;
 }
 
-/** Garantiza que las transacciones de negocio estén cargadas en memoria para correlacionar las tareas de servicio (TS) */
 /** Carga el log /business completo del día (sin lastOffset cuando es histórico) */
 async function bpmEnsureBusinessRecords(sessionId, fromDateStr) {
     if (state.demoMode) return 0;
@@ -387,7 +381,6 @@ async function searchBpm(queryText, hintDateStr = "") {
     renderBpm();
 
     try {
-        // 1) Resolver sesión y fecha histórica (si es anterior a hoy)
         let effectiveFromDate = state.historyDate || "";
         let noLogsFound = false;
 
@@ -405,14 +398,12 @@ async function searchBpm(queryText, hintDateStr = "") {
         }
         if (requestId !== bpm.requestId) return;
 
-        // 2) Si tenemos sesión, consultamos /webHookMessage, /searchResponses y /business pasando fromDate si aplica
         if (bpm.sessionId) {
             const prevHistoryDate = state.historyDate;
             if (effectiveFromDate) state.historyDate = effectiveFromDate;
 
             try {
                 const tasks = [
-                    // force = true obliga a recargar searchResponses con el fromDate de esa fecha
                     loadResponses(bpm.sessionId, Boolean(effectiveFromDate)).catch(() => {}),
                     bpmEnsureBusinessRecords(bpm.sessionId, effectiveFromDate)
                 ];
@@ -440,7 +431,6 @@ async function searchBpm(queryText, hintDateStr = "") {
         }
         if (requestId !== bpm.requestId) return;
 
-        // 3) Pasos de cada proceso (padre e hijos), en paralelo
         const processes = bpmBuildProcessList(query, bpm.messages);
         if (!processes.length) throw new Error("No hay procesos asociados a esa sesión en webHookMessage");
 
@@ -462,7 +452,7 @@ async function searchBpm(queryText, hintDateStr = "") {
                 if (process.role !== "parent" && process.steps.length > 0) {
                     const cleanProcName = bpmNorm(process.name);
                     process.steps = process.steps.filter(s =>
-                        !( !s.stepId && bpmNorm(s.label) === cleanProcName )
+                        !(!s.stepId && bpmNorm(s.label) === cleanProcName)
                     );
                 }
             } catch (error) {
@@ -472,7 +462,6 @@ async function searchBpm(queryText, hintDateStr = "") {
         }));
         if (requestId !== bpm.requestId) return;
 
-        // 4) Nodos, orden y render
         processes.forEach(bpmBuildNodes);
         const startOf = (p) => p.steps[0]?.timestamp ?? Infinity;
         processes.sort((a, b) => (a.role === "parent" ? -1 : b.role === "parent" ? 1 : startOf(a) - startOf(b)));
@@ -485,6 +474,7 @@ async function searchBpm(queryText, hintDateStr = "") {
     }
     renderBpm();
 }
+
 
 /* ==========================================================
    4. DISEÑO
@@ -499,8 +489,7 @@ function bpmShape(node) {
 }
 
 /**
- * Un proceso por carril. Los hijos se alinean debajo del paso del padre que los invocó
- * (el último paso del padre iniciado antes que el primer paso del hijo).
+ * Un proceso por carril. Los hijos se alinean debajo del paso del padre que los invocó.
  */
 function bpmLayout(processes) {
     const L = BPM_LAYOUT;
@@ -514,18 +503,14 @@ function bpmLayout(processes) {
 
         let startX = L.laneLabelWidth + 100;
 
-        // NUEVO: Buscamos el proceso que lo invocó en CUALQUIER carril superior
         if (laneIndex > 0 && process.nodes.length) {
-            // Limpia prefijos como SP_, SP., subproceso, etc.
             const childClean = bpmNorm(process.name.replace(/^(SP[._]|subproceso\s*)/i, ""));
             let callerNodeIndex = -1;
             let callerProcess = null;
 
-            // 1. Buscar coincidencia exacta o parcial por nombre en el proceso PADRE primero (carril 0)
             const parentProcess = processes.find(p => p.role === "parent") || processes[0];
             if (childClean && parentProcess) {
                 callerNodeIndex = parentProcess.nodes.findIndex(n => {
-                    // Limpiamos también el título del nodo padre por si dice "SP.Perfilamiento"
                     const parentClean = bpmNorm(n.type.title.replace(/^SP[._]/i, ""));
                     return parentClean && (parentClean.includes(childClean) || childClean.includes(parentClean));
                 });
@@ -534,7 +519,6 @@ function bpmLayout(processes) {
                 }
             }
 
-            // 2. Si no está en el padre (ej. es un subproceso anidado real), buscar en otros carriles superiores
             if (!callerProcess && childClean) {
                 for (let i = laneIndex - 1; i >= 1; i--) {
                     callerNodeIndex = processes[i].nodes.findIndex(n => {
@@ -549,7 +533,6 @@ function bpmLayout(processes) {
                 }
             }
 
-            // 3. Fallback por tiempo: buscar ÚNICAMENTE en el proceso padre para evitar cruces entre hermanos
             if (!callerProcess && parentProcess) {
                 const firstTime = process.steps[0].timestamp;
                 let minDiff = Infinity;
@@ -571,7 +554,6 @@ function bpmLayout(processes) {
                 }
             }
 
-            // Guardamos la referencia al proceso padre real de este nivel
             if (callerProcess && callerNodeIndex !== -1) {
                 process.link = { callerProcess, callerNodeIndex };
                 startX = callerProcess.nodes[callerNodeIndex].x;
@@ -591,7 +573,7 @@ function bpmLayout(processes) {
 
 
 /* ==========================================================
-   5. DIBUJO SVG
+   5. DIBUJO SVG (con acción Reenviar en Hover)
    ========================================================== */
 
 /** Parte un texto en líneas de máximo "max" caracteres. */
@@ -606,7 +588,6 @@ function bpmWrap(text, max = 22, maxLines = 3) {
         } else if (lines.length < maxLines) {
             lines.push(word);
         } else {
-            // FIX: Si ya no hay más líneas, fuerza la palabra para no perderla y que se recorte después
             if (current === "") lines[lines.length - 1] = word;
             break;
         }
@@ -618,15 +599,72 @@ function bpmWrap(text, max = 22, maxLines = 3) {
     }
     return result.length ? result : [""];
 }
+
 const BPM_ICONS = {
-    // Persona (tarea humana)
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/>',
-    // Engranaje (tarea de servicio)
     service: '<circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7"/>'
         + '<path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
     task: '<rect x="4" y="5" width="16" height="14" rx="2"/>',
     subprocess: '<rect x="3" y="3" width="18" height="18" rx="3" stroke-width="2"/><path d="M12 8v8M8 12h8" stroke-width="2"/>',
 };
+
+/**
+ * Determina si un nodo puede reenviarse (tiene un processInstanceId HIJO válido).
+ * - Si el carril NO es "parent" -> usa su propio process.instanceId (instancia hija).
+ * - Si el carril ES "parent" pero el nodo es un subproceso (SP_) -> resuelve la instancia hija invocada.
+ * - Si el carril ES "parent" y es un nodo propio del padre -> devuelve null para NO enviar nunca el padre.
+ */
+function bpmResolveChildTarget(laneIndex, stepIndex) {
+    const process = bpm.processes[laneIndex];
+    const node = process?.nodes[stepIndex];
+    if (!process || !node) return null;
+
+    // Caso 1: Estamos en un carril hijo (Building Block / ANIDADO) o proceso individual consultado
+    if (process.role !== "parent") {
+        // Verificar que no sea accidentalmente el customProcessInstanceId padre
+        const isKnownParent = bpm.messages.some((m) =>
+            m.customProcessInstanceId &&
+            m.customProcessInstanceId === process.instanceId &&
+            m.processInstanceId &&
+            m.processInstanceId !== process.instanceId
+        );
+        if (isKnownParent) return null;
+
+        return {
+            childProcess: process,
+            targetNode: node,
+            processInstanceId: process.instanceId,
+            stepId: node.step.stepId,
+            stepName: node.step.label || node.type.title || node.step.stepId,
+        };
+    }
+
+    // Caso 2: Estamos en el carril PADRE sobre un nodo Subproceso (SP_...) -> resolver instancia hija
+    if (node.type.kind === "subprocess") {
+        const childClean = bpmNorm(node.type.title.replace(/^SP[._]/i, ""));
+        const childProc = bpm.processes.find((p) =>
+            p.role !== "parent" && childClean && bpmNorm(p.name).includes(childClean)
+        );
+        if (childProc) {
+            // Tomamos el paso con error, en espera o el último paso ejecutado del hijo
+            const targetChildNode =
+                childProc.nodes.find((n) => n.state === "error") ||
+                childProc.nodes.find((n) => n.state === "waiting") ||
+                childProc.nodes[childProc.nodes.length - 1] ||
+                node;
+
+            return {
+                childProcess: childProc,
+                targetNode: targetChildNode,
+                processInstanceId: childProc.instanceId,
+                stepId: targetChildNode.step.stepId,
+                stepName: targetChildNode.step.label || targetChildNode.type.title || targetChildNode.step.stepId,
+            };
+        }
+    }
+
+    return null;
+}
 
 function bpmNodeSvg(node) {
     const { kind, typeName, title } = node.type;
@@ -659,19 +697,28 @@ function bpmNodeSvg(node) {
             + `<circle r="9"/><path d="M-3.5,-3.5 L3.5,3.5 M3.5,-3.5 L-3.5,3.5"/></g>`;
     }
 
-    // NUEVO: Insignia de iteración (Loop)
-    // Lee nuestra agrupación previa (_iterationCount) o el valor nativo (stepIteration)
+    // Insignia de iteración (Loop)
     const iterCount = node.step._iterationCount || parseInt(node.step.stepIteration) || 1;
-
     if (iterCount > 1) {
-        // Dibuja una píldora (pill) en el borde superior centrado del objeto
         body += `<g class="iter-badge" transform="translate(0, ${-shape.h})">`
             + `<rect x="-26" y="-12" width="52" height="24" rx="12" fill="#E8ECFD" stroke="#4F6BED" stroke-width="1.5"/>`
             + `<text x="0" y="4" font-size="11" font-weight="800" fill="#4F6BED" text-anchor="middle">↺ x${iterCount}</text>`
             + `</g>`;
     }
 
-    // Devuelve el nodo completo (sin la etiqueta nativa <title> para respetar tu Tooltip personalizado)
+    // Botón flotante SVG de Resubmit (aparece al hacer hover sobre el elemento del modelo)
+    const process = bpm.processes[node.laneIndex];
+    const isParentOnlyNode = process && process.role === "parent" && kind !== "subprocess";
+    if (!isParentOnlyNode && node.step.stepId) {
+        // Puente invisible + píldora de acción "↻ Reenviar" arriba del elemento
+        const btnY = -shape.h - (iterCount > 1 ? 26 : 16);
+        body += `<g class="bpm-hover-resubmit" data-resubmit-node="${node.laneIndex}:${node.index}" transform="translate(0, ${btnY})">`
+            + `<rect x="-48" y="-14" width="96" height="32" fill="transparent"/>`
+            + `<rect class="resubmit-pill-bg" x="-44" y="-12" width="88" height="24" rx="12"/>`
+            + `<text class="resubmit-pill-text" x="0" y="4" text-anchor="middle">↻ Reenviar</text>`
+            + `</g>`;
+    }
+
     return `<g class="bpm-node kind-${kind} is-${node.state}" transform="translate(${node.x},${node.y})" `
         + `data-lane="${node.laneIndex}" data-step="${node.index}" tabindex="0" role="button" `
         + `data-bpm-type="${escapeHtml(typeName)}" data-bpm-title="${escapeHtml(title)}" `
@@ -691,6 +738,7 @@ function bpmLabelBelow(title, offset, node) {
     html += `<text class="node-id label-below" y="${subY}" text-anchor="middle">${escapeHtml(node.step.stepId)} · ${escapeHtml(node.step.statusText)}</text>`;
     return html;
 }
+
 function bpmCross(x, y) {
     return `<g class="err-badge" transform="translate(${x},${y})"><circle r="9"/><path d="M-3.5,-3.5 L3.5,3.5 M3.5,-3.5 L-3.5,3.5"/></g>`;
 }
@@ -705,13 +753,11 @@ function bpmEdgesSvg(process) {
 
         if (next) {
             const to = next.x - bpmShape(next).w - 2;
-            // Si hay un nodo siguiente, el flujo NO se cortó: la flecha es normal
             const broken = node.state === "error";
             svg += `<line class="bpm-edge${broken ? " broken" : ""}" x1="${from}" y1="${y}" x2="${to}" y2="${y}" `
                 + `marker-end="url(#${broken ? "arrowRed" : "arrow"})"/>`;
             if (broken) svg += bpmCross((from + to) / 2, y);
         } else if (node.state === "error") {
-            // Solo se muestra "proceso roto" si es el ÚLTIMO nodo y quedó en error
             svg += `<line class="bpm-edge broken" x1="${from}" y1="${y}" x2="${from + 46}" y2="${y}"/>`
                 + bpmCross(from + 46, y)
                 + `<text class="node-sub broken-text" x="${from + 46}" y="${y - 18}" text-anchor="middle">proceso roto</text>`;
@@ -726,7 +772,6 @@ function bpmEdgesSvg(process) {
 function bpmLaneSvg(process, width, allProcesses) {
     const L = BPM_LAYOUT;
     let roleText = { parent: "END-TO-END", child: "Building Block", unknown: "PROCESO" }[process.role];
-    // Si el proceso es un "Hijo", pero su invocador no fue el "Padre" principal, es un nieto/anidado.
     if (process.role === "child" && process.link && process.link.callerProcess.role !== "parent") {
         roleText = "ANIDADO";
     }
@@ -740,7 +785,7 @@ function bpmLaneSvg(process, width, allProcesses) {
         : waiting
             ? "En espera"
             : hasWarnings
-                ? "Con alertas" // O puedes poner "Completo" si prefieres no resaltar la alerta
+                ? "Con alertas"
                 : process.nodes.length ? "Completo" : "Sin pasos";
     let bgHeight = L.laneHeight - 8;
     let isParentWrap = process.role === "parent" && allProcesses.length > 1;
@@ -748,17 +793,14 @@ function bpmLaneSvg(process, width, allProcesses) {
         bgHeight = (allProcesses.length * L.laneHeight) - 8;
     }
 
-    // CAPA 1: Fondo del carril y líneas de flujo horizontales
     let bgSvg = `<rect class="lane-bg ${process.role} ${isParentWrap ? 'is-parent-wrap' : ''}" x="4" y="${process.top + 4}" width="${width - 8}" height="${bgHeight}" rx="16" />`;
     bgSvg += bpmEdgesSvg(process);
     if (!process.nodes.length) {
         bgSvg += `<text class="node-sub" x="${L.laneLabelWidth + 40}" y="${process.cy}">Sin pasos registrados para esta instancia</text>`;
     }
 
-    // CAPA 2: Los nodos físicos (Cajas, Rombos, Círculos)
     let nodesSvg = process.nodes.map(bpmNodeSvg).join("");
 
-    // Usar displayName si existe (solo para el padre), si no usar el process.name normal
     const safeName = process.displayName || process.name || "Proceso sin nombre";
     const displayName = escapeHtml(safeName.length > 25 ? safeName.slice(0, 24) + "…" : safeName);
 
@@ -770,7 +812,6 @@ function bpmLaneSvg(process, width, allProcesses) {
         + `<text class="node-sub" x="28" y="${process.top + 104}">${process.nodes.length} pasos · ${stateText}</text>`
         + `</g>`;
 
-    // Devolvemos las 3 capas por separado para ensamblarlas en el orden correcto
     return { bg: bgSvg, nodes: nodesSvg, header: headerSvg };
 }
 
@@ -778,14 +819,13 @@ function bpmDiagramSvg(processes) {
     const { width, height } = bpmLayout(processes);
     const marker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="${color}"/></marker>`;
 
-    // NUEVO: Dibujamos los enlaces basándonos en el callerProcess detectado dinámicamente
     const links = processes.filter((p) => p.link && p.nodes.length).map((child) => {
         const caller = child.link.callerProcess.nodes[child.link.callerNodeIndex];
         const first = child.nodes[0];
 
         const startY = caller.y + bpmShape(caller).h;
         const endY = first.y - bpmShape(first).h - 4;
-        const midY = startY + 24; // Baja 24px recto antes de cruzar si es necesario
+        const midY = startY + 24;
 
         const path = `M${caller.x},${startY} V${midY} H${first.x} V${endY}`;
 
@@ -796,33 +836,27 @@ function bpmDiagramSvg(processes) {
     const renderedLanes = processes.map((p) => bpmLaneSvg(p, width, processes));
     const bgs = renderedLanes.map(l => l.bg).join("");
     const nodes = renderedLanes.map(l => l.nodes).join("");
-
-    // Los textos del carril izquierdo ahora NO llevan la clase 'lane-sticky-header' aquí,
-    // se dibujan de manera estática y la barra de cristal los cubrirá visualmente, 
-    // por lo que debemos atrapar el clic directamente en la barra de cristal.
     const laneHeaders = renderedLanes.map(l => l.header).join("");
 
     const glassWidth = BPM_LAYOUT.laneLabelWidth + 10;
 
-    // 1. Convertimos la barra de cristal completa en el objeto que recibe los clics
-    //    y agregamos los elementos invisibles sobre cada carril para detectar a qué carril le diste clic.
     const clickZones = processes.map((p, index) => {
         const yTop = p.top + 16;
         const hZone = BPM_LAYOUT.laneHeight - 32;
-        return `<rect x="0" y="${yTop}" width="${glassWidth}" height="${hZone}" 
-                 fill="transparent" style="cursor:pointer;" 
+        return `<rect x="0" y="${yTop}" width="${glassWidth}" height="${hZone}"
+                 fill="transparent" style="cursor:pointer;"
                  data-scroll-to-lane="${index}"
                  data-custom-tooltip="Clic para ir a la actividad más reciente">
                 </rect>`;
     }).join("");
 
-   const glassPanel = `<g class="lane-sticky-header">`
-    + `<foreignObject x="0" y="0" width="${glassWidth}" height="${height}" style="pointer-events:none;">`
-    + `<div xmlns="http://www.w3.org/1999/xhtml" class="bpm-glass-panel"></div>` // <-- Cambia el style por una clase
-    + `</foreignObject>`
-    + laneHeaders
-    + clickZones
-    + `</g>`;
+    const glassPanel = `<g class="lane-sticky-header">`
+        + `<foreignObject x="0" y="0" width="${glassWidth}" height="${height}" style="pointer-events:none;">`
+        + `<div xmlns="http://www.w3.org/1999/xhtml" class="bpm-glass-panel"></div>`
+        + `</foreignObject>`
+        + laneHeaders
+        + clickZones
+        + `</g>`;
 
     return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Diagrama BPM" style="transform-origin: top left;">`
         + `<defs>${marker("arrow", "#98A6BD")}${marker("arrowRed", "#EF5B5B")}${marker("arrowLink", "#4F6BED")}</defs>`
@@ -833,9 +867,7 @@ function updateStickyHeaders() {
     const diagram = $("#bpmDiagram");
     if (!diagram) return;
 
-    // Calculamos el desplazamiento dividiendo por el zoom actual
     const currentScroll = diagram.scrollLeft / bpm.scale;
-    // Evitamos rebotes negativos (overscroll) en macOS
     const safeScroll = Math.max(0, currentScroll);
 
     $$(".lane-sticky-header").forEach(header => {
@@ -848,7 +880,6 @@ function updateStickyHeaders() {
    6. RESUMEN Y RENDER
    ========================================================== */
 function bpmOverall(nodes) {
-    // Excluir explícitamente pasos con prefijo INT. (ej. INT.Correlación)
     const evaluatedNodes = nodes.filter((n) => !n.ignoreState);
 
     if (evaluatedNodes.some((n) => n.state === "error")) return { text: "Con error", css: "kpi-bad" };
@@ -859,10 +890,8 @@ function bpmOverall(nodes) {
 
 function bpmFormatDuration(ms) {
     if (!ms || ms <= 0) return "0.00 s";
-    
     const totalSeconds = ms / 1000;
 
-    // Menor a 60 segundos -> muestra segundos con 2 decimales (ej. 45.20 s)
     if (totalSeconds < 60) {
         return `${totalSeconds.toFixed(2)} s`;
     }
@@ -871,12 +900,9 @@ function bpmFormatDuration(ms) {
     const minutes = Math.floor((totalSeconds % 3600) / 60);
     const seconds = Math.floor(totalSeconds % 60);
 
-    // Mayor o igual a 60 minutos (3600 s) -> muestra horas, minutos y segundos
     if (hours > 0) {
         return `${hours} h ${minutes} min ${seconds} s`;
     }
-
-    // Entre 1 minuto y 59 minutos -> muestra minutos y segundos
     return `${minutes} min ${seconds} s`;
 }
 
@@ -887,6 +913,7 @@ function bpmSummaryHtml() {
     const overall = bpmOverall(nodes);
     const failed = nodes.find((n) => n.state === "error");
     const failedProcess = failed && bpm.processes[failed.laneIndex];
+    const canResubmitFailed = failed && bpmResolveChildTarget(failed.laneIndex, failed.index);
 
     return `
         <div style="display: flex; justify-content: space-between; align-items: stretch; gap: 16px; margin-bottom: 16px;">
@@ -899,7 +926,9 @@ function bpmSummaryHtml() {
         </div>
         ${failed ? `<div class="bpm-alert"><b>Proceso roto</b> en <b>${escapeHtml(failed.step.stepId)}</b>
             · ${escapeHtml(failed.type.title)} (${escapeHtml(failedProcess.name)}).
-            <button class="screen-link" data-bpm-open="${failed.laneIndex}:${failed.index}">Ver detalle</button></div>` : ""}
+            <button class="screen-link" data-bpm-open="${failed.laneIndex}:${failed.index}">Ver detalle</button>
+            ${canResubmitFailed ? `<button class="btn-resubmit-inline" data-resubmit-node="${failed.laneIndex}:${failed.index}">↻ Reenviar paso</button>` : ""}
+        </div>` : ""}
         ${bpm.notes.map((note) => `<p class="tab-hint">${escapeHtml(note)}</p>`).join("")}`;
 }
 
@@ -915,12 +944,11 @@ function renderBpm() {
     } else if (bpm.status === "error") {
         diagram.innerHTML = `<p class="error-text">No se pudo dibujar el proceso: ${escapeHtml(bpm.error)}</p>`;
     } else {
-        // El diseño asigna el carril (laneIndex) de cada nodo, por eso se dibuja antes del resumen
         const svg = bpmDiagramSvg(bpm.processes);
         summary.innerHTML = bpmSummaryHtml();
         diagram.innerHTML = svg;
-        diagram.scrollTo(0, 0);   // cada búsqueda empieza en la esquina superior izquierda
-        applyZoom(); // Aplicar zoom despues de renderizar
+        diagram.scrollTo(0, 0);
+        applyZoom();
     }
 }
 
@@ -930,12 +958,18 @@ function renderBpm() {
    ========================================================== */
 function bpmStepCard(node, process) {
     const s = node.step;
-    // Agregamos "teal" (verde azulado) para el estado simulado
     const pill = { done: "ok", waiting: "warn", recovered: "warn", error: "bad", simulated: "teal" }[node.state] || "info";
     const iterText = s._iterationCount > 1 ? `Iteración ${s._iterationCount}` : `paso ${escapeHtml(s.stepIteration || "—")} · instancia ${escapeHtml(s.instanceIteration || "—")}`;
+    const resubmitTarget = bpmResolveChildTarget(node.laneIndex, node.index);
 
     return `
         <div class="card result-card">
+            ${resubmitTarget ? `
+            <div class="drawer-card-actions">
+                <button type="button" class="btn-webhook-cta" data-drawer-resubmit="${node.laneIndex}:${node.index}" title="Reconstruir TaskData canónico y reenviar este paso">
+                    <span>↻ Reenviar paso (Resubmit)</span>
+                </button>
+            </div>` : ""}
             <dl class="details">
                 <dt>Tipo</dt><dd>${escapeHtml(node.type.typeName)}${node.type.prefix ? ` (${escapeHtml(node.type.prefix)}.)` : ""}</dd>
                 <dt>Estado</dt><dd><span class="pill ${pill}">${escapeHtml(s.statusText || BPM_STATE_TEXT[node.state])}</span></dd>
@@ -947,7 +981,6 @@ function bpmStepCard(node, process) {
                 <dt>Iteraciones</dt><dd>${iterText}</dd>
                 <dt>Simulación</dt><dd>${s.simulation ? "<b>Sí (Saltado)</b>" : "No"}</dd>
                 ${node.ignoreState ? `<dt>Regla de flujo</dt><dd><span class="pill info">Estado ignorado (INT.Correlación)</span></dd>` : ""}
-                ${s.user ? `<dt>Usuario</dt><dd>${escapeHtml(s.user)}</dd>` : ""}
                 ${s.user ? `<dt>Usuario</dt><dd>${escapeHtml(s.user)}</dd>` : ""}
                 ${s.role ? `<dt>Rol</dt><dd>${escapeHtml(s.role)}</dd>` : ""}
             </dl>
@@ -989,7 +1022,6 @@ function bpmCallCard(call, response) {
 }
 
 async function bpmServiceBody(node) {
-    // Usamos las llamadas que hicieron "match" exacto con el stepId
     const calls = node.calls.matched;
     let html = '<h4 class="panel-title">APIs ejecutadas en este paso y sus respuestas</h4>';
 
@@ -997,11 +1029,9 @@ async function bpmServiceBody(node) {
         return html + '<div class="empty">No hay llamadas de negocio en memoria registradas para esta instancia y este stepId exacto.</div>';
     }
 
-    // Cargamos en caché las respuestas (searchResponses) basadas en las sesiones encontradas
     const sessions = [...new Set(calls.map((c) => c.sessionId))];
     await Promise.all(sessions.map((id) => loadResponses(id).catch(() => [])));
 
-    // Renderizamos las tarjetas correlacionando el API de negocio (id) con searchResponses (uuid)
     return html + calls.map((call) =>
         bpmCallCard(call, findCorrelatedResponse(call, state.responsesBySession.get(call.sessionId) || []))
     ).join("");
@@ -1029,8 +1059,8 @@ function bpmInfoBody(node, process) {
 }
 
 async function openBpmStep(laneIndex, stepIndex) {
-
-    const process = bpm.processes[laneIndex]; const node = process?.nodes[stepIndex];
+    const process = bpm.processes[laneIndex];
+    const node = process?.nodes[stepIndex];
     if (!node) return;
 
     $$(".bpm-node.is-selected").forEach((el) => el.classList.remove("is-selected"));
@@ -1038,19 +1068,14 @@ async function openBpmStep(laneIndex, stepIndex) {
 
     const requestId = ++bpm.panelRequestId;
     const drawer = $("#drawer");
+    const content = $("#drawerContent") || drawer;
     const kind = node.type.kind;
 
-    // =========================================================================
-    // NUEVA INTERFAZ EXCLUSIVA PARA SUBPROCESOS (SP)
-    // =========================================================================
     if (kind === "subprocess") {
         const childClean = bpmNorm(node.type.title.replace(/^SP_/i, ""));
-
-        // 1. Intentar buscar en los procesos de webhooks ya parseados
         let childProcess = bpm.processes.find(p => p.role !== "parent" && bpmNorm(p.name).includes(childClean));
         let childId = childProcess ? childProcess.instanceId : "";
 
-        // 2. Fallback: Buscar directamente en la memoria (state.records) cruzando por sessionId
         if (!childId && bpm.sessionId) {
             const possibleCall = [...state.records.values()].find(r =>
                 r.sessionId === bpm.sessionId &&
@@ -1063,13 +1088,13 @@ async function openBpmStep(laneIndex, stepIndex) {
             }
         }
 
-        drawer.innerHTML = `
+        content.innerHTML = `
             <button class="btn" id="btnCloseDrawer">Cerrar</button>
             <h3 style="margin:16px 0">
-                <span class="pill" style="background:#3F51B5; color:#FFF;">Subproceso</span> 
+                <span class="pill" style="background:#3F51B5; color:#FFF;">Subproceso</span>
                 ${escapeHtml(node.type.title)}
             </h3>
-            
+
             <div class="card result-card">
                 <p class="tab-hint" style="margin-bottom:12px;">Este nodo delegó el control a un subproceso independiente.</p>
                 <dl class="details">
@@ -1077,9 +1102,9 @@ async function openBpmStep(laneIndex, stepIndex) {
                     <dt>Estado padre</dt><dd><span class="pill ${node.state === 'done' ? 'ok' : 'info'}">${escapeHtml(node.step.statusText || node.state)}</span></dd>
                     <dt>Hora de pase</dt><dd>${escapeHtml(node.step.time)}</dd>
                 </dl>
-                
+
                 <hr style="border:0; border-top:1px solid var(--line); margin: 16px 0;">
-                
+
                 ${childId
                 ? `<div style="background:#F4F7FC; padding:12px; border-radius:8px; border:1px dashed #8FA3ED;">
                            <small style="color:var(--muted); font-weight:600;">Instancia hija detectada en memoria:</small>
@@ -1102,7 +1127,7 @@ async function openBpmStep(laneIndex, stepIndex) {
                        </div>`
             }
             </div>
-           <details class="raw-json" style="margin-top: 16px;"><summary>Datos del paso original (JSON)</summary>
+            <details class="raw-json" style="margin-top: 16px;"><summary>Datos del paso original (JSON)</summary>
                 ${formatInteractiveJsonPre(node.step)}
             </details>`;
         drawer.classList.add("open");
@@ -1110,17 +1135,14 @@ async function openBpmStep(laneIndex, stepIndex) {
         return;
     }
 
-    // =========================================================================
-    // INTERFAZ ESTÁNDAR (Para TS, TU, EVI, EVF, etc.)
-    // =========================================================================
-    drawer.innerHTML = `
+    content.innerHTML = `
         <button class="btn" id="btnCloseDrawer">Cerrar</button>
         <h3 style="margin:16px 0">${escapeHtml(node.type.title)}</h3>
         ${node.errors.length ? `<div class="bpm-alert"><b>Este paso falló</b><ul>${node.errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul></div>` : ""}
-        
+
         ${bpmStepCard(node, process)}
-        <div id="bpmStepBody">Consultando información…</div>
-        
+        <div id="bpmStepBody">${Loader.spinner("Consultando información…")}</div>
+
         <details class="raw-json" style="margin-top: 16px;"><summary>Datos del paso original (JSON)</summary>
             <pre>${escapeHtml(JSON.stringify(node.step, null, 2))}</pre>
         </details>`;
@@ -1136,6 +1158,681 @@ async function openBpmStep(laneIndex, stepIndex) {
     }
 }
 
+
+/* ==========================================================
+   7B. RESUBMIT STEP (Reconstrucción de TaskData canónico + Envío)
+   ========================================================== */
+
+/** Inyecta estilos y el <dialog> modal para editar el TaskData antes de reenviar */
+function ensureResubmitDialogAndStyles() {
+    if (!document.getElementById("bpmResubmitStyles")) {
+        const style = document.createElement("style");
+        style.id = "bpmResubmitStyles";
+        style.textContent = `
+            /* Botón flotante sobre cada nodo BPM al hacer hover */
+            .bpm-node .bpm-hover-resubmit {
+                opacity: 0;
+                pointer-events: none;
+                transition: opacity 0.16s ease;
+                cursor: pointer;
+            }
+            .bpm-node:hover .bpm-hover-resubmit,
+            .bpm-node:focus-within .bpm-hover-resubmit {
+                opacity: 1;
+                pointer-events: all;
+            }
+            .bpm-hover-resubmit .resubmit-pill-bg {
+                fill: #4F6BED;
+                stroke: #FFFFFF;
+                stroke-width: 1.5;
+                filter: drop-shadow(0 3px 6px rgba(79, 107, 237, 0.35));
+                transition: fill 0.15s ease;
+            }
+            .bpm-hover-resubmit:hover .resubmit-pill-bg {
+                fill: #6D28D9;
+            }
+            .bpm-hover-resubmit .resubmit-pill-text {
+                fill: #FFFFFF;
+                font-size: 11px;
+                font-weight: 700;
+                pointer-events: none;
+            }
+
+            /* Botón rápido en alerta de proceso roto */
+            .btn-resubmit-inline {
+                margin-left: 10px;
+                padding: 4px 12px;
+                border: none;
+                border-radius: 8px;
+                background: linear-gradient(135deg, #4F6BED 0%, #7C3AED 100%);
+                color: #fff;
+                font-weight: 600;
+                font-size: 12px;
+                cursor: pointer;
+            }
+            .btn-resubmit-inline:hover {
+                filter: brightness(1.08);
+            }
+
+            /* Modal de Resubmit */
+            #resubmitDialog {
+                width: min(920px, 94vw);
+                max-height: 90vh;
+                border: 1px solid var(--line, #e4e9f2);
+                border-radius: 16px;
+                padding: 0;
+                background: var(--card, #ffffff);
+                color: var(--ink, #1d2939);
+                box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+            }
+            #resubmitDialog::backdrop {
+                background: rgba(15, 23, 42, 0.58);
+                backdrop-filter: blur(3px);
+            }
+            .resubmit-modal-inner {
+                display: flex;
+                flex-direction: column;
+                max-height: 88vh;
+                padding: 20px 24px;
+                gap: 14px;
+            }
+            .resubmit-meta-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+                gap: 10px;
+                background: rgba(79, 107, 237, 0.06);
+                padding: 12px;
+                border-radius: 10px;
+                border: 1px solid rgba(79, 107, 237, 0.2);
+            }
+            .resubmit-field label {
+                display: block;
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: uppercase;
+                opacity: 0.75;
+                margin-bottom: 4px;
+            }
+            .resubmit-field input {
+                width: 100%;
+                padding: 7px 10px;
+                border-radius: 8px;
+                border: 1px solid var(--line, #cbd5e1);
+                background: var(--bg, #f8fafc);
+                color: inherit;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 12.5px;
+            }
+            .resubmit-editor-bar {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+            #resubmitTaskDataEditor {
+                width: 100%;
+                min-height: 360px;
+                max-height: 48vh;
+                resize: vertical;
+                padding: 14px;
+                border-radius: 10px;
+                border: 1px solid #334155;
+                background: #0F172A;
+                color: #E2E8F0;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 12.5px;
+                line-height: 1.5;
+                tab-size: 2;
+            }
+            .resubmit-status-box {
+                font-size: 13px;
+                padding: 10px 12px;
+                border-radius: 8px;
+                display: none;
+            }
+            .resubmit-status-box.is-error {
+                display: block;
+                background: rgba(239, 91, 91, 0.14);
+                color: #EF5B5B;
+                border: 1px solid rgba(239, 91, 91, 0.35);
+            }
+            .resubmit-status-box.is-ok {
+                display: block;
+                background: rgba(34, 176, 125, 0.14);
+                color: #22B07D;
+                border: 1px solid rgba(34, 176, 125, 0.35);
+            }
+            .resubmit-footer {
+                display: flex;
+                justify-content: flex-end;
+                gap: 10px;
+                padding-top: 8px;
+                border-top: 1px solid var(--line, #e4e9f2);
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    if (!document.getElementById("resubmitDialog")) {
+        const dialog = document.createElement("dialog");
+        dialog.id = "resubmitDialog";
+        dialog.innerHTML = `
+            <div class="resubmit-modal-inner">
+                <div class="panel-header" style="margin:0;">
+                    <div>
+                        <h3 style="margin:0;">↻ Reenviar Paso (Resubmit Step)</h3>
+                        <small id="resubmitSourceHint" class="muted-text"></small>
+                    </div>
+                    <button type="button" class="btn" id="btnCloseResubmitModal">Cerrar</button>
+                </div>
+
+                <div class="resubmit-meta-grid">
+                    <div class="resubmit-field">
+                        <label for="resubmitInputInstanceId">processInstanceId (Instancia Hija)</label>
+                        <input type="text" id="resubmitInputInstanceId">
+                    </div>
+                    <div class="resubmit-field">
+                        <label for="resubmitInputStepId">stepId</label>
+                        <input type="text" id="resubmitInputStepId">
+                    </div>
+                    <div class="resubmit-field">
+                        <label for="resubmitInputStepName">stepName</label>
+                        <input type="text" id="resubmitInputStepName">
+                    </div>
+                </div>
+
+                <div class="resubmit-editor-bar">
+                    <strong style="font-size:13px;">Canónico TaskData (puedes modificar cualquier campo antes de enviar)</strong>
+                    <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn" id="btnFormatResubmitJson" style="padding:4px 10px; font-size:12px;">Formatear JSON</button>
+                        <button type="button" class="btn" id="btnResetResubmitJson" style="padding:4px 10px; font-size:12px;">Restaurar original</button>
+                    </div>
+                </div>
+
+                <textarea id="resubmitTaskDataEditor" spellcheck="false"></textarea>
+                <div id="resubmitStatusBox" class="resubmit-status-box"></div>
+
+                <div class="resubmit-footer">
+                    <button type="button" class="btn" id="btnCancelResubmit">Cancelar</button>
+                    <button type="button" class="btn-webhook-cta" id="btnConfirmResubmit">
+                        <span>↻ Ejecutar Resubmit</span>
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(dialog);
+
+        // Eventos del modal
+        const closeModal = () => dialog.close();
+        $("#btnCloseResubmitModal").addEventListener("click", closeModal);
+        $("#btnCancelResubmit").addEventListener("click", closeModal);
+        dialog.addEventListener("click", (e) => {
+            if (e.target === dialog) closeModal();
+        });
+
+        $("#btnFormatResubmitJson").addEventListener("click", () => {
+            const editor = $("#resubmitTaskDataEditor");
+            const statusBox = $("#resubmitStatusBox");
+            try {
+                const parsed = JSON.parse(editor.value);
+                editor.value = JSON.stringify(parsed, null, 2);
+                statusBox.className = "resubmit-status-box";
+                statusBox.textContent = "";
+            } catch (err) {
+                statusBox.className = "resubmit-status-box is-error";
+                statusBox.textContent = "JSON inválido: " + err.message;
+            }
+        });
+
+        $("#btnResetResubmitJson").addEventListener("click", () => {
+            $("#resubmitTaskDataEditor").value = bpm.resubmitOriginalJson;
+            const statusBox = $("#resubmitStatusBox");
+            statusBox.className = "resubmit-status-box";
+            statusBox.textContent = "";
+        });
+
+        $("#btnConfirmResubmit").addEventListener("click", executeBpmResubmit);
+    }
+}
+
+/** Parsea recursivamente strings que contengan JSON válido para no perder sub-estructuras */
+function deepExpandJson(val) {
+    if (typeof val === "string") {
+        const trimmed = val.trim();
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            try {
+                return deepExpandJson(JSON.parse(trimmed));
+            } catch {
+                return val;
+            }
+        }
+        return val;
+    }
+    if (Array.isArray(val)) {
+        return val.map(deepExpandJson);
+    }
+    if (val && typeof val === "object") {
+        const out = {};
+        for (const [k, v] of Object.entries(val)) {
+            out[k] = deepExpandJson(v);
+        }
+        return out;
+    }
+    return val;
+}
+
+/** Mezcla profunda de objetos sin sobrescribir objetos anidados completos */
+function deepMergeObjects(target, source) {
+    const output = { ...(target || {}) };
+    if (!source || typeof source !== "object") return output;
+
+    for (const [key, value] of Object.entries(source)) {
+        if (
+            value && typeof value === "object" && !Array.isArray(value) &&
+            output[key] && typeof output[key] === "object" && !Array.isArray(output[key])
+        ) {
+            output[key] = deepMergeObjects(output[key], value);
+        } else if (value !== undefined) {
+            output[key] = value;
+        }
+    }
+    return output;
+}
+
+/** Deduce el nombre del canónico `dt_*` a partir del proceso hijo o llamadas de negocio */
+function inferCanonicalDtName(childProcess, instanceMessages) {
+    // 1. Buscar llave dt_* explícita en mensajes webhook (distinta a dt_ContextoTransaccional y dt_authenticate)
+    for (const msg of instanceMessages) {
+        try {
+            const rawObj = JSON.parse(msg.rawJson || "{}");
+            const dtKey = Object.keys(rawObj).find((k) =>
+                /^dt_/i.test(k) &&
+                k !== "dt_ContextoTransaccional" &&
+                k !== "dt_authenticate"
+            );
+            if (dtKey) return dtKey;
+            if (rawObj?.dt_ContextoTransaccional?.txId && /^dt_/i.test(rawObj.dt_ContextoTransaccional.txId)) {
+                return rawObj.dt_ContextoTransaccional.txId;
+            }
+        } catch { /* ignorar */ }
+    }
+
+    // 2. Buscar buildingBlock en registros de /business de esa instancia hija
+    const call = [...state.records.values()].find((r) =>
+        r.processInstanceId === childProcess.instanceId &&
+        r.buildingBlock &&
+        r.buildingBlock !== "(sin bloque)"
+    );
+    if (call) {
+        return call.buildingBlock.startsWith("dt_") ? call.buildingBlock : `dt_${call.buildingBlock}`;
+    }
+
+    // 3. Derivar del nombre del proceso hijo (ej. "SP_Perfilamiento" -> "dt_perfilamiento")
+    const cleanName = String(childProcess.name || "proceso")
+        .replace(/^(SP[._]|FP[._])/i, "")
+        .trim();
+    const camel = cleanName ? cleanName.charAt(0).toLowerCase() + cleanName.slice(1) : "proceso";
+    return camel.startsWith("dt_") ? camel : `dt_${camel}`;
+}
+
+/**
+ * Extrae o envuelve la respuesta de getTaskData / webhook garantizando SIEMPRE:
+ * {
+ *   "TaskData": {
+ *     "dt_<canonico>": { ... }
+ *   }
+ * }
+ */
+function normalizeToCanonicalTaskData(rawSource, canonicalDtKey, contextOverrides) {
+    const expanded = deepExpandJson(rawSource);
+    let innerTaskData = null;
+
+    // Desempaquetar contenedores habituales de getTaskData (results, Items, taskData, TaskData, data, document)
+    const candidates = [
+        expanded?.TaskData,
+        expanded?.taskData,
+        expanded?.results?.[0]?.TaskData,
+        expanded?.results?.[0]?.taskData,
+        expanded?.results?.[0]?.data,
+        expanded?.results?.[0]?.payload,
+        expanded?.results?.[0],
+        expanded?.Items?.[0]?.TaskData,
+        expanded?.Items?.[0]?.taskData,
+        expanded?.Items?.[0],
+        expanded?.response?.TaskData,
+        expanded?.response?.taskData,
+        expanded?.response,
+        expanded,
+    ];
+
+    for (const candidate of candidates) {
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+        const keys = Object.keys(candidate);
+        // Si ya tiene directamente una raíz dt_* (ej. dt_perfilamiento)
+        const mainDtKey = keys.find((k) =>
+            /^dt_/i.test(k) && k !== "dt_ContextoTransaccional" && k !== "dt_authenticate"
+        );
+        if (mainDtKey) {
+            innerTaskData = { [mainDtKey]: candidate[mainDtKey] };
+            // Si había hermanos fuera del dt_ principal, conservarlos sin perder nada
+            for (const k of keys) {
+                if (k !== mainDtKey) innerTaskData[k] = candidate[k];
+            }
+            canonicalDtKey = mainDtKey;
+            break;
+        }
+    }
+
+    // Si el objeto traía los campos sueltos (ej. dt_ContextoTransaccional, compuertas, simulation...) sin la llave padre dt_*
+    if (!innerTaskData) {
+        const baseObj = (expanded && typeof expanded === "object" && !Array.isArray(expanded)) ? expanded : {};
+        // Evitar meter metadatos planos de la tabla de tareas si venía de results[0]
+        const payloadObj = (baseObj.results?.[0] && typeof baseObj.results[0] === "object")
+            ? baseObj.results[0]
+            : baseObj;
+
+        innerTaskData = {
+            [canonicalDtKey]: { ...payloadObj }
+        };
+    }
+
+    // Asegurar que dentro de dt_* exista dt_ContextoTransaccional sincronizado con la instancia HIJA y el paso actual
+    const dtContent = innerTaskData[canonicalDtKey] || {};
+    const existingCtx = dtContent.dt_ContextoTransaccional || {};
+
+    dtContent.dt_ContextoTransaccional = {
+        processDefinitionName: existingCtx.processDefinitionName || contextOverrides.processName || "",
+        applicationUserId: existingCtx.applicationUserId ?? "",
+        txStartDate: existingCtx.txStartDate || contextOverrides.txStartDate || "",
+        stopInstance: existingCtx.stopInstance ?? "",
+        product: existingCtx.product || contextOverrides.product || "",
+        taskId: existingCtx.taskId ?? contextOverrides.taskId ?? "",
+        sessionDialogueIdentification: existingCtx.sessionDialogueIdentification || contextOverrides.sessionId || "",
+        customProcessInstanceId: existingCtx.customProcessInstanceId || contextOverrides.customProcessInstanceId || "",
+        processInstanceID: contextOverrides.processInstanceId, // SIEMPRE el ID de la instancia hija
+        txId: existingCtx.txId || canonicalDtKey,
+        stepId: contextOverrides.stepId,
+        channelScreen: existingCtx.channelScreen ?? "",
+        stepName: contextOverrides.stepName,
+        customTaskId: existingCtx.customTaskId ?? "",
+        executorUserId: existingCtx.executorUserId ?? "",
+        completeTask: existingCtx.completeTask ?? "",
+        exitCode: existingCtx.exitCode ?? "",
+        channel: existingCtx.channel ?? "9",
+        ...existingCtx,
+        // Forzamos que processInstanceID, stepId y stepName reflejen el paso hijo a reenviar
+        processInstanceID: contextOverrides.processInstanceId,
+        stepId: contextOverrides.stepId,
+        stepName: contextOverrides.stepName,
+    };
+
+    if (dtContent.simulation === undefined) {
+        dtContent.simulation = false;
+    }
+
+    innerTaskData[canonicalDtKey] = dtContent;
+
+    return {
+        TaskData: innerTaskData
+    };
+}
+
+/**
+ * Reconstruye el canónico completo del paso consultando getTaskData (si hay taskId)
+ * y fusionando los mensajes de webHookMessage de esa instancia hija para no perder ningún campo.
+ */
+async function reconstructCanonicalTaskData(target) {
+    const { childProcess, targetNode, processInstanceId, stepId, stepName } = target;
+
+    // 1. Mensajes webhook pertenecientes a esta instancia hija
+    const instanceMsgs = bpm.messages.filter((m) => m.processInstanceId === processInstanceId);
+    const parentId = instanceMsgs.find((m) => m.customProcessInstanceId)?.customProcessInstanceId
+        || bpm.processes.find((p) => p.role === "parent")?.instanceId
+        || "";
+
+    const canonicalDtKey = inferCanonicalDtName(childProcess, instanceMsgs);
+
+    // 2. Fusionar todos los mensajes webhook de la instancia hija como base (por si getTaskData no está disponible)
+    let mergedWebhookContent = {};
+    let latestTaskId = "";
+    let product = "";
+    let txStartDate = "";
+
+    for (const msg of instanceMsgs) {
+        if (msg.taskId) latestTaskId = msg.taskId;
+        if (msg.product) product = msg.product;
+        if (msg.startTime) txStartDate = msg.startTime;
+
+        try {
+            const parsedRaw = deepExpandJson(JSON.parse(msg.rawJson || "{}"));
+            if (parsedRaw[canonicalDtKey] && typeof parsedRaw[canonicalDtKey] === "object") {
+                mergedWebhookContent = deepMergeObjects(mergedWebhookContent, parsedRaw[canonicalDtKey]);
+            } else {
+                mergedWebhookContent = deepMergeObjects(mergedWebhookContent, parsedRaw);
+            }
+        } catch { /* ignorar */ }
+    }
+
+    // Priorizar el taskId exacto del paso si existe
+    const stepExactMsg = [...instanceMsgs].reverse().find((m) => bpmMessageField(m, "stepId") === stepId && m.taskId);
+    const taskIdToFetch = stepExactMsg?.taskId || latestTaskId;
+
+    const contextOverrides = {
+        processInstanceId,
+        customProcessInstanceId: parentId,
+        sessionId: bpm.sessionId,
+        processName: childProcess.name,
+        stepId,
+        stepName,
+        taskId: taskIdToFetch,
+        product,
+        txStartDate,
+    };
+
+    // 3. Si tenemos un taskId en la instancia hija, consultar getTaskData para traer el canónico íntegro
+    let sourceLabel = "Reconstruido desde contexto de webHookMessage";
+    let rawTaskDataResponse = null;
+
+    if (taskIdToFetch) {
+        try {
+            rawTaskDataResponse = await getTaskData(taskIdToFetch);
+            sourceLabel = `Canónico recuperado desde getTaskData (taskId: ${taskIdToFetch})`;
+        } catch (err) {
+            console.warn("[RESUBMIT] getTaskData falló, usando reconstrucción por webhook:", err);
+            sourceLabel = `getTaskData no disponible (${err.message}); reconstruido desde webHookMessage`;
+        }
+    }
+
+    // Combinar base de webhook con la respuesta completa de getTaskData para no perder ningún campo
+    let combinedSource = mergedWebhookContent;
+    if (rawTaskDataResponse) {
+        const normalizedFromTask = normalizeToCanonicalTaskData(rawTaskDataResponse, canonicalDtKey, contextOverrides);
+        const normalizedFromWh = Object.keys(mergedWebhookContent).length
+            ? normalizeToCanonicalTaskData(mergedWebhookContent, canonicalDtKey, contextOverrides)
+            : { TaskData: {} };
+
+        return {
+            canonical: deepMergeObjects(normalizedFromWh, normalizedFromTask),
+            sourceLabel,
+        };
+    }
+
+    return {
+        canonical: normalizeToCanonicalTaskData(combinedSource, canonicalDtKey, contextOverrides),
+        sourceLabel,
+    };
+}
+
+/** Abre el modal de Resubmit precargando stepId, stepName, processInstanceId (hijo) y el canónico TaskData */
+async function openResubmitModal(laneIndex, stepIndex) {
+    ensureResubmitDialogAndStyles();
+
+    const target = bpmResolveChildTarget(laneIndex, stepIndex);
+    if (!target) {
+        alert("El reenvío (Resubmit) debe ejecutarse sobre un paso de una instancia hija (Building Block), no sobre la instancia padre.");
+        return;
+    }
+
+    const dialog = $("#resubmitDialog");
+    const statusBox = $("#resubmitStatusBox");
+    const editor = $("#resubmitTaskDataEditor");
+    const hint = $("#resubmitSourceHint");
+    const confirmBtn = $("#btnConfirmResubmit");
+
+    statusBox.className = "resubmit-status-box";
+    statusBox.textContent = "";
+    confirmBtn.disabled = true;
+
+    $("#resubmitInputInstanceId").value = target.processInstanceId;
+    $("#resubmitInputStepId").value = target.stepId;
+    $("#resubmitInputStepName").value = target.stepName;
+    hint.textContent = "Reconstruyendo canónico TaskData del paso…";
+    editor.value = "{\n  \"cargando\": \"Reconstruyendo canónico TaskData...\"\n}";
+
+    if (!dialog.open) dialog.showModal();
+
+    try {
+        const { canonical, sourceLabel } = await reconstructCanonicalTaskData(target);
+        const formatted = JSON.stringify(canonical, null, 2);
+        bpm.resubmitOriginalJson = formatted;
+        editor.value = formatted;
+        hint.textContent = `${sourceLabel} · Ambiente: ${state.env}`;
+    } catch (error) {
+        const fallback = JSON.stringify({
+            TaskData: {
+                [inferCanonicalDtName(target.childProcess, [])]: {
+                    dt_ContextoTransaccional: {
+                        processDefinitionName: target.childProcess.name || "",
+                        sessionDialogueIdentification: bpm.sessionId || "",
+                        processInstanceID: target.processInstanceId,
+                        stepId: target.stepId,
+                        stepName: target.stepName,
+                    },
+                    simulation: false,
+                }
+            }
+        }, null, 2);
+        bpm.resubmitOriginalJson = fallback;
+        editor.value = fallback;
+        hint.textContent = `Plantilla base generada (${error.message}) · Ambiente: ${state.env}`;
+    } finally {
+        confirmBtn.disabled = false;
+    }
+}
+
+/** Envía el POST autenticado al endpoint /rad/BC_SRV_Transversales.api.provider:bpm/v1/resubmitTask */
+async function executeBpmResubmit() {
+    const processInstanceId = $("#resubmitInputInstanceId").value.trim();
+    const stepId = $("#resubmitInputStepId").value.trim();
+    const stepName = $("#resubmitInputStepName").value.trim();
+    const rawEditorText = $("#resubmitTaskDataEditor").value.trim();
+    const statusBox = $("#resubmitStatusBox");
+    const confirmBtn = $("#btnConfirmResubmit");
+
+    statusBox.className = "resubmit-status-box";
+    statusBox.textContent = "";
+
+    if (!processInstanceId || !stepId) {
+        statusBox.className = "resubmit-status-box is-error";
+        statusBox.textContent = "processInstanceId (hijo) y stepId son obligatorios.";
+        return;
+    }
+
+    // Guardia adicional: verificar que NO se esté enviando el ID de la instancia padre
+    const parentProc = bpm.processes.find((p) => p.role === "parent");
+    if (parentProc && parentProc.instanceId === processInstanceId && bpm.processes.length > 1) {
+        statusBox.className = "resubmit-status-box is-error";
+        statusBox.textContent = "Error de seguridad: El processInstanceId ingresado corresponde a la instancia PADRE. Debes usar el processInstanceId de la instancia HIJA.";
+        return;
+    }
+
+    let parsedTaskData;
+    try {
+        parsedTaskData = JSON.parse(rawEditorText);
+    } catch (err) {
+        statusBox.className = "resubmit-status-box is-error";
+        statusBox.textContent = "El JSON de TaskData tiene un error de sintaxis: " + err.message;
+        return;
+    }
+
+    // Garantizar que el wrapper obligatorio "TaskData" esté presente
+    const taskDataPayload = parsedTaskData.TaskData
+        ? parsedTaskData
+        : { TaskData: parsedTaskData };
+
+    const coreFields = {
+        stepName,
+        stepId,
+        processInstanceId,
+        taskData: taskDataPayload,
+    };
+
+    const requestBody = BPM_RESUBMIT_CONFIG.wrapRootWithOperationName
+        ? { [BPM_RESUBMIT_CONFIG.rootWrapperKey]: coreFields }
+        : coreFields;
+
+    const url = currentEnvironment().host + BPM_RESUBMIT_CONFIG.basePath;
+
+    confirmBtn.disabled = true;
+    const prevHtml = confirmBtn.innerHTML;
+    confirmBtn.innerHTML = "<span>Enviando a webMethods…</span>";
+    Loader.start();
+
+    try {
+        if (state.demoMode) {
+            await new Promise((r) => setTimeout(r, 600));
+            statusBox.className = "resubmit-status-box is-ok";
+            statusBox.textContent = `[DEMO] Paso ${stepId} reenviado correctamente para la instancia hija ${processInstanceId}.`;
+            return;
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), CONFIG.requestTimeoutMs);
+
+        try {
+            const response = await fetch(url, {
+                method: BPM_RESUBMIT_CONFIG.method,
+                signal: controller.signal,
+                headers: {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Authorization": buildAuthHeader(),
+                },
+                body: JSON.stringify(requestBody),
+            });
+
+            const respText = await response.text();
+            let respJson = null;
+            try { respJson = JSON.parse(respText); } catch { /* texto plano */ }
+
+            if (!response.ok) {
+                const detail = respJson ? JSON.stringify(respJson) : respText || `HTTP ${response.status}`;
+                throw new Error(`HTTP ${response.status}: ${detail}`);
+            }
+
+            statusBox.className = "resubmit-status-box is-ok";
+            statusBox.textContent = `Resubmit enviado con éxito (${stepId} · instancia hija ${shortId(processInstanceId)}). Recargando diagrama…`;
+
+            // Recargar el diagrama después de 1.2s para reflejar el nuevo avance del proceso
+            setTimeout(() => {
+                reloadBpmDiagram();
+            }, 1200);
+        } finally {
+            clearTimeout(timeout);
+        }
+    } catch (error) {
+        const msg = error.name === "AbortError" ? "Tiempo de espera agotado" : error.message;
+        statusBox.className = "resubmit-status-box is-error";
+        statusBox.textContent = `No se pudo ejecutar resubmitTask: ${msg}`;
+    } finally {
+        Loader.stop();
+        confirmBtn.disabled = false;
+        confirmBtn.innerHTML = prevHtml;
+    }
+}
+
+
 /* ==========================================================
    8. EVENTOS Y ZOOM
    ========================================================== */
@@ -1147,7 +1844,7 @@ function applyZoom() {
         svg.style.transformOrigin = "top left";
     }
     updateZoomUI();
-    updateStickyHeaders(); // Sincroniza el encabezado al cambiar el zoom
+    updateStickyHeaders();
 }
 
 function updateZoomUI() {
@@ -1155,13 +1852,13 @@ function updateZoomUI() {
 }
 
 function setZoom(newScale) {
-    bpm.scale = Math.min(Math.max(0.2, newScale), 3); // Limitar entre 20% y 300%
+    bpm.scale = Math.min(Math.max(0.2, newScale), 3);
     applyZoom();
 }
 
 function bindBpmZoom(area) {
     area.addEventListener("wheel", (event) => {
-        if (!event.ctrlKey) return; // Requiere Control para hacer zoom
+        if (!event.ctrlKey) return;
         event.preventDefault();
 
         const zoomSpeed = 0.1;
@@ -1170,21 +1867,20 @@ function bindBpmZoom(area) {
     }, { passive: false });
 }
 
-/**
- * Herramienta "mano": arrastra el diagrama con el mouse para moverte en horizontal y vertical.
- * Un clic sin arrastrar sigue abriendo el paso. (En pantallas táctiles ya se mueve con el dedo.)
- */
 function bindBpmPan(area) {
-    const DRAG_THRESHOLD = 5;   // píxeles que debe moverse el mouse para considerarlo arrastre
-    let start = null;           // posición del mouse y del scroll al presionar
+    const DRAG_THRESHOLD = 5;
+    let start = null;
     let dragging = false;
     let suppressClick = false;
 
     area.addEventListener("pointerdown", (event) => {
         if (event.pointerType !== "mouse" || event.button !== 0) return;
+        // Si hizo clic directamente en el botón flotante "↻ Reenviar", no iniciar pan
+        if (event.target.closest("[data-resubmit-node]")) return;
+
         const box = area.getBoundingClientRect();
         const onScrollbar = event.clientX > box.right - 16 || event.clientY > box.bottom - 16;
-        if (onScrollbar) return;    // deja que las barras de desplazamiento funcionen normal
+        if (onScrollbar) return;
         start = { id: event.pointerId, x: event.clientX, y: event.clientY, left: area.scrollLeft, top: area.scrollTop };
     });
 
@@ -1206,7 +1902,7 @@ function bindBpmPan(area) {
     const stopDragging = () => {
         if (!start) return;
         if (dragging) {
-            suppressClick = true;   // el clic que sigue a un arrastre no debe abrir ningún paso
+            suppressClick = true;
             setTimeout(() => { suppressClick = false; }, 0);
             area.classList.remove("is-panning");
             if (area.hasPointerCapture(start.id)) area.releasePointerCapture(start.id);
@@ -1217,7 +1913,6 @@ function bindBpmPan(area) {
     area.addEventListener("pointerup", stopDragging);
     area.addEventListener("pointercancel", stopDragging);
 
-    // Fase de captura: frena el clic antes de que llegue a los pasos
     area.addEventListener("click", (event) => {
         if (suppressClick) {
             event.stopImmediatePropagation();
@@ -1226,71 +1921,57 @@ function bindBpmPan(area) {
     }, true);
 }
 
-
 function toggleFullscreenBpm() {
     const bpmCard = $("#bpmCardContainer");
     if (!document.fullscreenElement) {
         if (bpmCard.requestFullscreen) {
             bpmCard.requestFullscreen();
-        } else if (bpmCard.webkitRequestFullscreen) { /* Safari */
+        } else if (bpmCard.webkitRequestFullscreen) {
             bpmCard.webkitRequestFullscreen();
-        } else if (bpmCard.msRequestFullscreen) { /* IE11 */
+        } else if (bpmCard.msRequestFullscreen) {
             bpmCard.msRequestFullscreen();
         }
         $("#btnBpmFullscreen").textContent = "🗗 Salir";
-        $("#bpmDiagram").style.maxHeight = "calc(100vh - 100px)"; // Ajustar height en FS
+        $("#bpmDiagram").style.maxHeight = "calc(100vh - 100px)";
     } else {
         if (document.exitFullscreen) {
             document.exitFullscreen();
-        } else if (document.webkitExitFullscreen) { /* Safari */
+        } else if (document.webkitExitFullscreen) {
             document.webkitExitFullscreen();
-        } else if (document.msExitFullscreen) { /* IE11 */
+        } else if (document.msExitFullscreen) {
             document.msExitFullscreen();
         }
         $("#btnBpmFullscreen").textContent = "⛶ Pantalla Completa";
-        $("#bpmDiagram").style.maxHeight = "65vh"; // Volver original
+        $("#bpmDiagram").style.maxHeight = "65vh";
     }
 }
 
-/** 
- * Limpia la caché de searchResponses para la sesión actual y 
- * vuelve a ejecutar la búsqueda completa del diagrama.
- */
 function reloadBpmDiagram() {
     if (!bpm.query) return;
 
-    // Al eliminar la sesión del Map, obligamos a loadResponses a ir al API nuevamente
     if (bpm.sessionId) {
         state.responsesBySession.delete(bpm.sessionId);
     }
-
-    // Volvemos a lanzar la búsqueda del proceso actual
     searchBpm(bpm.query);
 }
 
-/**
- * Scroll suave personalizado que garantiza sincronía perfecta con el panel fijo
- * al ejecutar el movimiento y el transform en el mismo frame de renderizado.
- */
 function smoothScrollDiagram(targetX) {
     const diagram = $("#bpmDiagram");
     const startX = diagram.scrollLeft;
     const distance = targetX - startX;
 
-    if (Math.abs(distance) < 2) return; // Si ya está ahí, no hace nada
+    if (Math.abs(distance) < 2) return;
 
-    const duration = 400; // duración en milisegundos
+    const duration = 400;
     const startTime = performance.now();
 
     function step(currentTime) {
         const elapsed = currentTime - startTime;
         const progress = Math.min(elapsed / duration, 1);
-
-        // Efecto Ease-in-out (suave al inicio y al final)
         const ease = progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2;
 
         diagram.scrollLeft = startX + distance * ease;
-        updateStickyHeaders(); // Sincroniza el panel instantáneamente
+        updateStickyHeaders();
 
         if (progress < 1) {
             requestAnimationFrame(step);
@@ -1300,16 +1981,16 @@ function smoothScrollDiagram(targetX) {
 }
 
 function bindBpmEvents() {
+    ensureResubmitDialogAndStyles();
+
     $("#btnBpmSearch").addEventListener("click", () => searchBpm());
     $("#inputBpmQuery").addEventListener("keydown", (event) => {
         if (event.key === "Enter") searchBpm();
     });
 
-    // Clic (o Enter) sobre un objeto del diagrama
     const diagram = $("#bpmDiagram");
-    bindBpmPan(diagram);   // debe registrarse antes del clic que abre los pasos
+    bindBpmPan(diagram);
     bindBpmZoom(diagram);
-
 
     let isTicking = false;
     diagram.addEventListener("scroll", () => {
@@ -1322,7 +2003,6 @@ function bindBpmEvents() {
         }
     });
 
-    // Controles de zoom con botones
     $("#btnBpmZoomIn").addEventListener("click", () => setZoom(bpm.scale + 0.2));
     $("#btnBpmZoomOut").addEventListener("click", () => setZoom(bpm.scale - 0.2));
     $("#btnBpmResetZoom").addEventListener("click", () => setZoom(1));
@@ -1343,26 +2023,30 @@ function bindBpmEvents() {
     };
 
     diagram.addEventListener("click", (event) => {
-        // Validar si el clic fue en la banda izquierda del carril
+        // 1. Interceptar clic en el botón flotante de hover "↻ Reenviar" del nodo
+        const resubmitTrigger = event.target.closest("[data-resubmit-node]");
+        if (resubmitTrigger) {
+            event.stopPropagation();
+            const [lane, step] = resubmitTrigger.dataset.resubmitNode.split(":").map(Number);
+            openResubmitModal(lane, step);
+            return;
+        }
+
+        // 2. Validar si el clic fue en la banda izquierda del carril
         const laneHeader = event.target.closest("[data-scroll-to-lane]");
         if (laneHeader) {
             const laneIndex = Number(laneHeader.dataset.scrollToLane);
             const process = bpm.processes[laneIndex];
 
             if (process && process.nodes.length > 0) {
-                // Obtenemos el último nodo dibujado
                 const lastNode = process.nodes[process.nodes.length - 1];
-
-                // Calcula el X considerando el zoom
                 const scrollTargetX = (lastNode.x * bpm.scale) - BPM_LAYOUT.laneLabelWidth - 50;
-
-                // 2. Usamos la función personalizada en lugar del scroll nativo asíncrono
                 smoothScrollDiagram(Math.max(0, scrollTargetX));
             }
             return;
         }
 
-        // Comportamiento normal: abrir detalle si se tocó un nodo
+        // 3. Comportamiento normal: abrir detalle si se tocó un nodo
         openFrom(event.target);
     });
 
@@ -1372,16 +2056,20 @@ function bindBpmEvents() {
     document.body.appendChild(tooltip);
 
     diagram.addEventListener("mouseover", (event) => {
+        if (event.target.closest("[data-resubmit-node]")) {
+            tooltip.innerHTML = "<b>↻ Reenviar paso</b><br><span>Editar canónico TaskData y hacer resubmit en instancia hija</span>";
+            tooltip.classList.add("show");
+            return;
+        }
+
         const node = event.target.closest(".bpm-node");
         const simpleTooltip = event.target.closest("[data-custom-tooltip]");
 
         if (node) {
-            // Tu diseño complejo para los pasos del diagrama
             const { bpmType, bpmTitle, bpmId, bpmStatus } = node.dataset;
             tooltip.innerHTML = `<b>${bpmType}</b><br>${bpmTitle}<br><span>${bpmId} · ${bpmStatus}</span>`;
             tooltip.classList.add("show");
         } else if (simpleTooltip) {
-            // Diseño simple para el mensaje del panel izquierdo
             tooltip.innerHTML = simpleTooltip.dataset.customTooltip;
             tooltip.classList.add("show");
         }
@@ -1392,7 +2080,6 @@ function bindBpmEvents() {
             let x = event.clientX + 15;
             let y = event.clientY + 15;
 
-            // Prevenir que el tooltip se salga de la pantalla
             const rect = tooltip.getBoundingClientRect();
             if (x + rect.width > window.innerWidth) x = event.clientX - rect.width - 15;
             if (y + rect.height > window.innerHeight) y = event.clientY - rect.height - 15;
@@ -1405,32 +2092,42 @@ function bindBpmEvents() {
     diagram.addEventListener("mouseout", (event) => {
         const node = event.target.closest(".bpm-node");
         const simpleTooltip = event.target.closest("[data-custom-tooltip]");
-        // Si sale de cualquiera de los dos, se oculta
         if (node || simpleTooltip) tooltip.classList.remove("show");
     });
-    // ----------------------------------------
 
     diagram.addEventListener("keydown", (event) => {
         if ((event.key === "Enter" || event.key === " ") && openFrom(event.target)) event.preventDefault();
     });
 
-    // Enlace "Ver detalle" del aviso de proceso roto Y botón "Recargar diagrama"
+    // Enlace "Ver detalle", botón "Reenviar paso" de la alerta de proceso roto y "Recargar diagrama"
     $("#bpmSummary").addEventListener("click", (event) => {
-        // Interceptar botón de recarga
         if (event.target.closest("#btnReloadBpm")) {
             reloadBpmDiagram();
             return;
         }
 
-        // Lógica existente para ver detalle del paso roto
+        const resubmitBtn = event.target.closest("[data-resubmit-node]");
+        if (resubmitBtn) {
+            const [lane, step] = resubmitBtn.dataset.resubmitNode.split(":").map(Number);
+            openResubmitModal(lane, step);
+            return;
+        }
+
         const link = event.target.closest("[data-bpm-open]");
         if (!link) return;
         const [lane, step] = link.dataset.bpmOpen.split(":").map(Number);
         openBpmStep(lane, step);
     });
 
-    // Botón "Ver diagrama BPM" del panel de pasos (pestaña Webhook)
+    // Botón "Ver diagrama BPM" y botón "Reenviar paso (Resubmit)" dentro del #drawer
     $("#drawer").addEventListener("click", (event) => {
+        const resubmitDrawerBtn = event.target.closest("[data-drawer-resubmit]");
+        if (resubmitDrawerBtn) {
+            const [lane, step] = resubmitDrawerBtn.dataset.drawerResubmit.split(":").map(Number);
+            openResubmitModal(lane, step);
+            return;
+        }
+
         const button = event.target.closest("[data-bpm-query]");
         if (!button) return;
         closeDetail();

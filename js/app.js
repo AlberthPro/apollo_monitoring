@@ -1299,6 +1299,13 @@ const WEBHOOK_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none
     <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>
 </svg>`;
 
+const BPM_FLOW_ICON = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="6" height="6" rx="1"/>
+    <rect x="15" y="3" width="6" height="6" rx="1"/>
+    <rect x="9" y="15" width="6" height="6" rx="1"/>
+    <path d="M9 6h6M12 9v6"/>
+</svg>`;
+
 /** Tarjeta única con los datos de ambos APIs ya combinados. */
 function buildCorrelatedCard(record, response, requestBody = null) {
     const apiName = (response && response.apiName) || record.type;
@@ -1325,11 +1332,23 @@ function buildCorrelatedCard(record, response, requestBody = null) {
             <span>Ver mensajes webhook</span>
         </button>` : "";
 
+        // NUEVO: Botón directo a instancia BPM (se habilita si hay sessionId o processInstanceId)
+    const bpmDirectBtn = (record.sessionId || record.processInstanceId) ? `
+        <button type="button" class="btn-bpm-cta"
+            data-direct-bpm-session="${escapeHtml(record.sessionId || "")}"
+            data-direct-bpm-instance="${escapeHtml(record.processInstanceId || "")}"
+            title="Cargar webhooks, respuestas y abrir diagrama BPM End-to-End">
+            ${BPM_FLOW_ICON}
+            <span>Ver instancia BPM</span>
+        </button>` : "";
+
     return `
         <div class="card result-card">
+            ${(webhookBtn || bpmDirectBtn) ? `
             <div class="drawer-card-actions">
                 ${webhookBtn}
-            </div>
+                ${bpmDirectBtn}
+            </div>` : ""}
             <dl class="details">
                 <dt>Inicio (startTime)</dt><dd>${escapeHtml(response ? response.startTime : "—")}</dd>
                 <dt>apiName</dt><dd>${escapeHtml(apiName)}</dd>
@@ -1447,6 +1466,64 @@ async function openDetail(recordId) {
     }
 
     $("#drawerResponses").innerHTML = buildCorrelatedCard(record, response, requestBody) + extraErrors;
+}
+
+/**
+ * Ruta directa desde el Drawer de Transacciones hacia el Diagrama BPM:
+ * 1. Cierra el drawer y abre la pestaña webMethods mostrando el loader.
+ * 2. Carga en paralelo los mensajes webhook y searchResponses de ese sessionId.
+ * 3. Sincroniza state.webhook (igual que si hubieras entrado a la pestaña Webhook).
+ * 4. Extrae el customProcessInstanceId (instancia padre) y llama a searchBpm().
+ */
+async function openDirectBpmFromTransaction(sessionId, fallbackInstanceId = "") {
+    closeDetail();
+    showTab("webmethods");
+
+    const diagram = $("#bpmDiagram");
+    const summary = $("#bpmSummary");
+    if (summary) summary.innerHTML = "";
+    if (diagram) diagram.innerHTML = Loader.spinner("Cargando webhooks, respuestas y resolviendo instancia padre BPM...");
+
+    let targetCustomInstanceId = "";
+
+    if (sessionId) {
+        // Precargamos en paralelo webHookMessage y searchResponses para la sesión
+        const [whResult] = await Promise.allSettled([
+            getWebhookMessages(sessionId),
+            loadResponses(sessionId, false),
+        ]);
+
+        if (whResult.status === "fulfilled") {
+            const normalizedMessages = whResult.value.map(normalizeWebhookMessage);
+
+            // Dejamos listo también state.webhook en memoria (exactamente igual que la ruta larga)
+            state.webhook = {
+                ...newWebhookState(),
+                sessionId,
+                messages: normalizedMessages,
+                status: "done",
+            };
+            const whInput = $("#inputWebhookSession");
+            if (whInput) whInput.value = sessionId;
+
+            // Buscamos el customProcessInstanceId asociado al hijo actual o el primero de la sesión
+            const exactChildMsg = normalizedMessages.find(
+                (m) => fallbackInstanceId && m.processInstanceId === fallbackInstanceId && m.customProcessInstanceId
+            );
+            const anyParentMsg = normalizedMessages.find((m) => m.customProcessInstanceId);
+
+            targetCustomInstanceId =
+                exactChildMsg?.customProcessInstanceId ||
+                anyParentMsg?.customProcessInstanceId ||
+                "";
+        }
+    }
+
+    // Prioridad: 1) customProcessInstanceId padre, 2) sessionId, 3) processInstanceId hijo
+    const finalBpmQuery = targetCustomInstanceId || sessionId || fallbackInstanceId;
+    if (finalBpmQuery && typeof searchBpm === "function") {
+        await searchBpm(finalBpmQuery);
+    }
 }
 
 function closeDetail() {
@@ -2830,6 +2907,17 @@ function bindEvents() {
             closeDetail();
             showTab("webhook");
             searchWebhook(webhookBtn.dataset.webhookSession);
+            return;
+        }
+
+        // 5. NUEVO: Botón directo "Ver instancia BPM"
+        const directBpmBtn = event.target.closest("[data-direct-bpm-session]");
+        if (directBpmBtn) {
+            openDirectBpmFromTransaction(
+                directBpmBtn.dataset.directBpmSession,
+                directBpmBtn.dataset.directBpmInstance
+            );
+            return;
         }
     });
 
