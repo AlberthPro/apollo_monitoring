@@ -608,7 +608,7 @@ const RunApiModal = (() => {
     function buildRuntimePayload() {
         const method = $("#raMethod").value;
         const apiUrl = $("#raUrl").value.trim();
-        const headers = readKvTable("#raHeadersBody");
+        const customHeaders = readKvTable("#raHeadersBody");
         const params = readKvTable("#raParamsBody");
 
         let parsedRequest = {};
@@ -617,11 +617,18 @@ const RunApiModal = (() => {
             parsedRequest = JSON.parse(rawBody);
         }
 
-        const dt_authenticate = {
+        // Los campos de autenticación se envían dentro del documento "headers"
+        // (se elimina dt_authenticate del root para no tener dos documentos dt_*)
+        const authFields = {
             token: $("#raAuthToken").value.trim(),
             identity_session_token: $("#raAuthIdentity").value.trim(),
             sessionId: $("#raAuthSessionId").value.trim(),
             consumerRequestId: $("#raAuthConsumerReqId").value.trim(),
+        };
+
+        const headers = {
+            ...customHeaders,
+            ...Object.fromEntries(Object.entries(authFields).filter(([, v]) => v !== "")),
         };
 
         let dtContent = {};
@@ -629,7 +636,8 @@ const RunApiModal = (() => {
         if (rawDt) {
             dtContent = JSON.parse(rawDt);
         }
-        dtContent.dt_authenticate = dt_authenticate;
+        // Limpiamos dt_authenticate duplicado si venía en el editor
+        delete dtContent.dt_authenticate;
 
         const apiNameVal = $("#raInfoApiName").value.trim();
         const operationVal = $("#raInfoOperation").value.trim();
@@ -642,7 +650,7 @@ const RunApiModal = (() => {
             ? (buildingBlockVal.startsWith("dt_") ? buildingBlockVal : `dt_${buildingBlockVal}`)
             : (currentCtx?.dtName || "dt_proceso");
 
-        // Objeto info (sin uuid ni status, ya que el monitoreo genera nuevos)
+        // Objeto info (sin uuid ni status)
         const info = {
             apiName: apiNameVal,
             api: apiUrl,
@@ -652,12 +660,11 @@ const RunApiModal = (() => {
             product: productVal,
             sessionDialogueIdentification: sessionVal,
             processInstanceId: instanceVal,
-            dt_authenticate,
-            dt_ContextoTransaccional: dtContent.dt_ContextoTransaccional || {},
+            contextoTransaccional: dtContent.dt_ContextoTransaccional || {},
         };
 
         // Payload final: cumple la firma IS (headers, request, info, params)
-        // y expone las variables individuales + documento canónico dt_* en el root
+        // y deja únicamente UN documento dt_* en el root
         return {
             headers,
             request: parsedRequest,
@@ -671,8 +678,6 @@ const RunApiModal = (() => {
             product: productVal,
             sessionDialogueIdentification: sessionVal,
             processInstanceId: instanceVal,
-            dt_authenticate,
-            dt_ContextoTransaccional: dtContent.dt_ContextoTransaccional || {},
             [dtKey]: dtContent,
         };
     }
