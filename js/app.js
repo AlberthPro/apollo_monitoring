@@ -892,6 +892,9 @@ function renderActiveTab() {
     else if (state.activeTab === "times") renderTimes(records);
     else if (state.activeTab === "transactions") renderTransactions();
     else if (state.activeTab === "webhook") renderWebhook();
+    else if (state.activeTab === "historic" && typeof refreshHistoricApiSuggestions === "function") {
+        refreshHistoricApiSuggestions();
+    }
 }
 
 /**

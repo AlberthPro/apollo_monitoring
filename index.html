@@ -16,9 +16,7 @@
 
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/icons.css">
-    <link rel="stylesheet" href="css/theme.css"
-
-    <!-- Librería de gráficas -->
+    <link rel="stylesheet" href="css/theme.css" <!-- Librería de gráficas -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
 
@@ -58,7 +56,8 @@
         </div>
 
         <!-- Botón de Tema -->
-        <button class="btn btn-icon-theme" id="btnTheme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+        <button class="btn btn-icon-theme" id="btnTheme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro"
+            aria-label="Cambiar tema">
             <span id="themeIcon">☀️</span>
             <span id="themeLabel">Tema</span>
         </button>
@@ -102,6 +101,7 @@
         <button class="tab-button active" data-tab="dashboard">Tablero</button>
         <button class="tab-button" data-tab="times">Tiempos de respuesta</button>
         <button class="tab-button" data-tab="transactions">Transacciones</button>
+        <button class="tab-button" data-tab="historic">Histórico</button>
         <button class="tab-button" data-tab="search">Búsqueda</button>
         <button class="tab-button" data-tab="webhook">Webhook</button>
         <button class="tab-button" data-tab="instances">Instancias BPM</button>
@@ -197,7 +197,8 @@
             <div class="grid grid-two">
                 <div class="card">
                     <h3>Distribución de tiempos</h3>
-                    <button type="button" id="btnRefreshHistogram" class="btn" title="Actualizar con los datos más recientes">
+                    <button type="button" id="btnRefreshHistogram" class="btn"
+                        title="Actualizar con los datos más recientes">
                         ↻ Refresh
                     </button>
                     <div class="chart-box"><canvas id="chartHistogram"></canvas></div>
@@ -282,6 +283,85 @@
                 <div class="load-more-container" style="text-align: center; margin-top: 16px;">
                     <button class="btn" id="btnLoadMoreTransactions" style="display: none;">Cargar más
                         resultados</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ===== PESTAÑA: HISTÓRICO ===== -->
+        <section class="tab-panel" id="tab-historic">
+
+            <!-- Barra de búsqueda por API y rango de fechas (yyyy-MM-dd) -->
+            <div class="toolbar historic-search-bar">
+                <div class="historic-input-wrap">
+                    <input type="search" id="histApiName" list="histApiSuggestions"
+                        placeholder="Nombre del API / Operación (ej. V1OnboardingPartySICEvaluate_POST)">
+                    <datalist id="histApiSuggestions"></datalist>
+                </div>
+
+                <div class="date-picker">
+                    <label for="histDateStart">Desde:</label>
+                    <input type="date" id="histDateStart">
+                </div>
+
+                <div class="date-picker">
+                    <label for="histDateEnd">Hasta:</label>
+                    <input type="date" id="histDateEnd">
+                </div>
+
+                <button class="btn btn-solid" id="btnHistSearch">Consultar histórico</button>
+            </div>
+
+            <!-- Cintillo identificador de modo Histórico -->
+            <div class="historic-banner" id="histBanner" hidden>
+                <span class="historic-badge">HISTÓRICO</span>
+                <span id="histBannerText">Mostrando registros históricos</span>
+                <small id="histResolveProgress" class="muted-text" style="margin-left:auto;"></small>
+            </div>
+
+            <!-- Misma barra de filtros y exportación que Transacciones -->
+            <div class="toolbar" id="histFilterToolbar" hidden>
+                <input type="search" id="histFilterText"
+                    placeholder="Filtrar en resultados por operación, bloque, producto, sesión…">
+
+                <button class="chip active" data-hist-status="all">Todos</button>
+                <button class="chip" data-hist-status="2">2xx</button>
+                <button class="chip" data-hist-status="4">4xx</button>
+                <button class="chip" data-hist-status="5">5xx</button>
+
+                <select id="histSelectBlock" aria-label="Building block">
+                    <option value="">Todos los bloques</option>
+                </select>
+
+                <button class="btn" id="btnHistExport">Exportar CSV</button>
+            </div>
+
+            <!-- Tabla homologada con identificador visual histórico y columna Fecha/Hora resaltada -->
+            <div class="card historic-table-card">
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr id="historicHeader">
+                                <th data-sort="receivedAt" class="hist-date-col-head">Fecha / Hora (Histórico)</th>
+                                <th data-sort="buildingBlock" data-filter="buildingBlock">Building block</th>
+                                <th data-sort="operation" data-filter="operation">Operación</th>
+                                <th data-sort="method" data-filter="method">Método</th>
+                                <th data-sort="status" data-filter="status">Estado</th>
+                                <th data-sort="durationMs">Duración</th>
+                                <th data-sort="product" data-filter="product">Producto</th>
+                                <th data-sort="sessionId">Sesión</th>
+                            </tr>
+                        </thead>
+                        <tbody id="historicBody">
+                            <tr>
+                                <td colspan="8" class="empty">Selecciona un nombre de API y un rango de fechas para
+                                    consultar el histórico.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="load-more-container" style="text-align: center; margin-top: 16px;">
+                    <button class="btn" id="btnLoadMoreHistoric" style="display: none;">Cargar más resultados</button>
                 </div>
             </div>
         </section>
@@ -521,7 +601,8 @@
                     <span id="bpmZoomLevel" class="bpm-zoom-level">100%</span>
                     <button class="btn" id="btnBpmZoomIn" title="Acercar">+</button>
                     <button class="btn" id="btnBpmResetZoom" title="Restablecer">1:1</button>
-                    <button class="btn btn-solid bpm-btn-fullscreen" id="btnBpmFullscreen" title="Pantalla Completa">⛶ Pantalla Completa</button>
+                    <button class="btn btn-solid bpm-btn-fullscreen" id="btnBpmFullscreen" title="Pantalla Completa">⛶
+                        Pantalla Completa</button>
                 </div>
 
                 <!-- Leyenda de objetos BPM (prefijo del nombre del paso) -->
@@ -565,6 +646,7 @@
     <script src="js/table-filter.js"></script>
     <script src="js/app.js"></script>
     <script src="js/run-api.js"></script>
+    <script src="js/historic.js"></script>
     <script src="js/bpm.js"></script>
     <script src="js/instances.js"></script>
     <script src="js/utils.js"></script>
