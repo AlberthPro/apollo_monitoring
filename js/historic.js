@@ -66,21 +66,154 @@ function buildApiDateRange(startIso, endIso) {
     return dates;
 }
 
+const histAutocomplete = {
+    cachedList: [],          // [{ name, lower, block }]
+    lastRecordsSize: -1,
+    lastHistoricSize: -1,
+    activeIndex: -1,
+    visibleItems: [],
+    rafId: 0,
+};
+
 /** Llena sugerencias de autocompletado con las APIs que ya se conocen en memoria */
 function refreshHistoricApiSuggestions() {
-    const datalist = $("#histApiSuggestions");
-    if (!datalist) return;
+    const liveSize = state.records.size;
+    const histSize = historicState.records.size;
 
-    const names = new Set();
-    for (const r of state.records.values()) {
-        const clean = apiName(r);
-        if (clean && clean !== "(sin nombre)") names.add(clean);
+    if (
+        liveSize === histAutocomplete.lastRecordsSize &&
+        histSize === histAutocomplete.lastHistoricSize
+    ) {
+        return;
     }
 
-    datalist.innerHTML = [...names]
-        .sort((a, b) => a.localeCompare(b, CONFIG.locale))
-        .map((name) => `<option value="${escapeHtml(name)}"></option>`)
-        .join("");
+    const catalog = new Map(); // apiName -> buildingBlock
+    const collect = (map) => {
+        for (const r of map.values()) {
+            const clean = apiName(r);
+            if (clean && clean !== "(sin nombre)" && !catalog.has(clean)) {
+                catalog.set(clean, r.buildingBlock && r.buildingBlock !== "(sin bloque)" ? r.buildingBlock : "");
+            }
+        }
+    };
+
+    collect(state.records);
+    collect(historicState.records);
+
+    histAutocomplete.cachedList = [...catalog.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0], CONFIG.locale))
+        .map(([name, block]) => ({
+            name,
+            lower: name.toLowerCase(),
+            block,
+        }));
+
+    histAutocomplete.lastRecordsSize = liveSize;
+    histAutocomplete.lastHistoricSize = histSize;
+}
+
+/** Resalta el fragmento buscado sin usar innerHTML inseguro */
+function highlightApiMatch(text, queryLower) {
+    if (!queryLower) return escapeHtml(text);
+    const idx = text.toLowerCase().indexOf(queryLower);
+    if (idx === -1) return escapeHtml(text);
+
+    const before = escapeHtml(text.slice(0, idx));
+    const match = escapeHtml(text.slice(idx, idx + queryLower.length));
+    const after = escapeHtml(text.slice(idx + queryLower.length));
+    return `${before}<span class="hist-ac-match">${match}</span>${after}`;
+}
+
+function closeHistoricDropdown() {
+    const menu = $("#histApiDropdown");
+    if (!menu) return;
+    menu.hidden = true;
+    histAutocomplete.activeIndex = -1;
+}
+
+function selectHistoricSuggestion(name) {
+    const input = $("#histApiName");
+    if (!input || !name) return;
+    input.value = name;
+    closeHistoricDropdown();
+    input.focus();
+}
+
+function renderHistoricDropdown(rawQuery) {
+    const menu = $("#histApiDropdown");
+    if (!menu) return;
+
+    refreshHistoricApiSuggestions();
+
+    const q = String(rawQuery || "").trim().toLowerCase();
+    const all = histAutocomplete.cachedList;
+
+    if (!all.length) {
+        closeHistoricDropdown();
+        return;
+    }
+
+    // Prioriza las operaciones que empiezan con el texto y luego las que lo contienen
+    const starts = [];
+    const contains = [];
+
+    for (let i = 0; i < all.length; i++) {
+        const item = all[i];
+        if (!q) {
+            starts.push(item);
+            if (starts.length >= 25) break;
+        } else if (item.lower.startsWith(q)) {
+            starts.push(item);
+        } else if (item.lower.includes(q)) {
+            contains.push(item);
+        }
+    }
+
+    const totalMatches = q ? (starts.length + contains.length) : all.length;
+    const matches = [...starts, ...contains].slice(0, 25);
+
+    // Si la única coincidencia ya es exactamente lo que está escrito, ocultamos el menú
+    if (!matches.length || (matches.length === 1 && matches[0].lower === q)) {
+        closeHistoricDropdown();
+        return;
+    }
+
+    histAutocomplete.visibleItems = matches;
+    histAutocomplete.activeIndex = -1;
+
+    let html = matches.map((item, idx) => `
+        <div class="hist-ac-item" role="option" data-ac-index="${idx}" data-ac-value="${escapeHtml(item.name)}">
+            <span class="hist-ac-name">${highlightApiMatch(item.name, q)}</span>
+            ${item.block ? `<span class="hist-ac-block">${escapeHtml(item.block)}</span>` : ""}
+        </div>
+    `).join("");
+
+    if (totalMatches > matches.length) {
+        html += `<div class="hist-ac-footer">Mostrando ${matches.length} de ${totalMatches} operaciones</div>`;
+    }
+
+    menu.innerHTML = html;
+    menu.hidden = false;
+}
+
+/** Programa el pintado en el siguiente frame disponible sin trabar el teclado */
+function scheduleHistoricDropdown() {
+    cancelAnimationFrame(histAutocomplete.rafId);
+    histAutocomplete.rafId = requestAnimationFrame(() => {
+        const input = $("#histApiName");
+        if (input && document.activeElement === input) {
+            renderHistoricDropdown(input.value);
+        }
+    });
+}
+
+function updateActiveDropdownItem() {
+    const items = $$("#histApiDropdown .hist-ac-item");
+    items.forEach((el, idx) => {
+        const active = idx === histAutocomplete.activeIndex;
+        el.classList.toggle("is-active", active);
+        if (active) el.scrollIntoView({ block: "nearest" });
+    });
 }
 
 /** Consulta POST /rad/endpoints:api/searchHistorico */

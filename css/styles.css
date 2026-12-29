@@ -2563,3 +2563,106 @@ tr.row-new:hover {
     opacity: 0.75;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+
+/* ==========================================================
+   AUTOCOMPLETADO PERSONALIZADO (Pestaña Histórico)
+   ========================================================== */
+.historic-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 280px;
+}
+
+.hist-autocomplete-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    max-height: 280px;
+    overflow-y: auto;
+    background: var(--card, #ffffff);
+    border: 1px solid var(--line, #e4e9f2);
+    border-radius: 12px;
+    box-shadow: 0 14px 34px rgba(15, 23, 42, 0.22);
+    z-index: 1500;
+    padding: 6px;
+}
+
+[data-theme="dark"] .hist-autocomplete-menu {
+    background: #161f30;
+    border-color: #2d3a50;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+}
+
+.hist-ac-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--ink, #1d2939);
+    transition: background-color 0.1s ease;
+}
+
+[data-theme="dark"] .hist-ac-item {
+    color: #e2e8f0;
+}
+
+.hist-ac-item:hover,
+.hist-ac-item.is-active {
+    background: rgba(79, 107, 237, 0.12);
+}
+
+[data-theme="dark"] .hist-ac-item:hover,
+[data-theme="dark"] .hist-ac-item.is-active {
+    background: rgba(79, 107, 237, 0.24);
+}
+
+.hist-ac-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Resaltado de las letras que coinciden con lo escrito */
+.hist-ac-match {
+    color: #4F6BED;
+    font-weight: 800;
+    background: rgba(79, 107, 237, 0.14);
+    border-radius: 3px;
+    padding: 0 2px;
+}
+
+[data-theme="dark"] .hist-ac-match {
+    color: #93C5FD;
+    background: rgba(147, 197, 253, 0.16);
+}
+
+.hist-ac-block {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: var(--muted, #6b7a90);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.hist-ac-footer {
+    padding: 6px 12px 4px;
+    font-size: 11px;
+    color: var(--muted, #6b7a90);
+    border-top: 1px solid var(--line, #e4e9f2);
+    margin-top: 4px;
+    text-align: right;
+}
+
+[data-theme="dark"] .hist-ac-footer {
+    border-top-color: #2d3a50;
+}
