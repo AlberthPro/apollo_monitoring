@@ -1977,3 +1977,51 @@ tr.row-new:hover {
 .btn-webhook-cta:active {
     transform: translateY(0);
 }
+
+/* Asegura que el resizer quede fijo en el borde izquierdo del drawer */
+.drawer {
+    position: fixed; /* o mantén el que ya tengas, normalmente fixed */
+}
+
+.drawer-content {
+    height: 100%;
+    overflow-y: auto;
+}
+
+.drawer-resizer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: ew-resize;
+    z-index: 20;
+    background: transparent;
+    transition: background-color 0.15s ease;
+}
+
+/* Pequeña barrita central ("grip") para indicar que es redimensionable */
+.drawer-resizer::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 2px;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 42px;
+    border-radius: 4px;
+    background: rgba(107, 122, 144, 0.45);
+    transition: background-color 0.15s ease, height 0.15s ease;
+}
+
+/* Se ilumina en azul al pasar el mouse o mientras se arrastra */
+.drawer-resizer:hover,
+.drawer.is-resizing .drawer-resizer {
+    background: rgba(79, 107, 237, 0.15);
+}
+
+.drawer-resizer:hover::after,
+.drawer.is-resizing .drawer-resizer::after {
+    background: #4F6BED;
+    height: 64px;
+}

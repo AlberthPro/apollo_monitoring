@@ -1,34 +1,36 @@
-const drawer = document.querySelector('.drawer');
-const resizer = document.querySelector('.drawer-resizer');
-
+const drawer = document.getElementById("drawer");
 let isResizing = false;
 
-// Cuando el usuario hace clic en el borde
-resizer.addEventListener('mousedown', (e) => {
+document.addEventListener("mousedown", (e) => {
+    const resizer = e.target.closest(".drawer-resizer");
+    if (!resizer || !drawer) return;
+
     isResizing = true;
-    document.body.style.cursor = 'ew-resize'; // Mantiene el cursor mientras arrastras
+    drawer.classList.add("is-resizing");
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none"; // Evita seleccionar texto al arrastrar
+    e.preventDefault();
 });
 
-// Cuando el usuario mueve el mouse
-document.addEventListener('mousemove', (e) => {
-    if (!isResizing) return;
-    
-    // Calcula el nuevo ancho desde el borde derecho de la pantalla
+document.addEventListener("mousemove", (e) => {
+    if (!isResizing || !drawer) return;
+
     const newWidth = document.documentElement.clientWidth - e.clientX;
-    const maxWidth = document.documentElement.clientWidth / 2; // Límite: mitad de la pantalla
-    const minWidth = 300; // Puedes ajustar el tamaño mínimo permitido
-    
+    const minWidth = 340;
+    const maxWidth = Math.floor(document.documentElement.clientWidth * 0.85); // Hasta 85% del ancho
+
     if (newWidth >= minWidth && newWidth <= maxWidth) {
         drawer.style.width = `${newWidth}px`;
+        drawer.style.maxWidth = "none"; // Sobrescribe si el CSS tenía un max-width fijo
     }
 });
 
-// Cuando el usuario suelta el clic
-document.addEventListener('mouseup', () => {
-    if (isResizing) {
-        isResizing = false;
-        document.body.style.cursor = ''; // Devuelve el cursor a la normalidad
-    }
+document.addEventListener("mouseup", () => {
+    if (!isResizing) return;
+    isResizing = false;
+    drawer?.classList.remove("is-resizing");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
 });
 
 /** Copia texto al portapapeles (soporta HTTPS y entornos HTTP / file://) y da feedback en el botón */

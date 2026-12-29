@@ -1419,8 +1419,9 @@ async function openDetail(recordId) {
     if (!record) return;
 
     const drawer = $("#drawer");
+    const content = $("#drawerContent") || drawer;
 
-    drawer.innerHTML = `
+    content.innerHTML = `
         <button class="btn" id="btnCloseDrawer">Cerrar</button>
         <h3 style="margin:16px 0">Detalle de la llamada</h3>
         <div id="drawerResponses">${Loader.spinner("Buscando request y respuestas...")}</div>`;
@@ -2287,7 +2288,9 @@ function buildTaskDataHtml(data) {
 async function openTaskData(message) {
     const requestId = ++taskRequestId;
     const drawer = $("#drawer");
-    drawer.innerHTML = `
+    const content = $("#drawerContent") || drawer;
+
+    content.innerHTML = `
         <button class="btn" id="btnCloseDrawer">Cerrar</button>
         <h3 style="margin:16px 0">Datos de la tarea</h3>
         <div class="card result-card">
@@ -2299,7 +2302,8 @@ async function openTaskData(message) {
                 <dt>Sesión</dt><dd>${escapeHtml(message.sessionId)}</dd>
             </dl>
         </div>
-        <div id="drawerTask">Consultando getTaskData…</div>`;
+        <div id="drawerTask">${Loader.spinner("Consultando getTaskData…")}</div>`;
+
     drawer.classList.add("open");
     $("#btnCloseDrawer").onclick = closeDetail;
 
@@ -2459,7 +2463,9 @@ async function openInstanceSteps(message, field) {
     const instanceId = message[field];
     const requestId = ++stepsRequestId;
     const drawer = $("#drawer");
-    drawer.innerHTML = `
+    const content = $("#drawerContent") || drawer;
+
+    content.innerHTML = `
         <button class="btn" id="btnCloseDrawer">Cerrar</button>
         <h3 style="margin:16px 0">Pasos del proceso</h3>
         <div class="card result-card">
@@ -2471,7 +2477,8 @@ async function openInstanceSteps(message, field) {
             </dl>
         </div>
         <button class="btn mt" data-bpm-query="${escapeHtml(instanceId)}">Ver diagrama BPM</button>
-        <div id="drawerSteps" style="margin-top:14px">Consultando findStepProcesess…</div>`;
+        <div id="drawerSteps" style="margin-top:14px">${Loader.spinner("Consultando findStepProcesess…")}</div>`;
+
     drawer.classList.add("open");
     $("#btnCloseDrawer").onclick = closeDetail;
 
